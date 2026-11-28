@@ -1,11 +1,13 @@
 # Changelog
 
-## 2026.11.28.1 — pending publication
+## 2026.11.28.1 — published November 28, 2026
 
 - Add manual findings directly from Findings with a short site-bound form for underperformance, outages and data issues. Save independently of analysis runs, default to Confirmed, and support editing/dismissal. Blank estimated loss is Unknown; explicit zero is accepted.
 - Distribute the user-entered total over available reporting irradiance, with elapsed-time fallback when no positive resource is available. Automatically update interval allocations and site-local reporting totals when inputs change, without rerunning analysis or requiring recalculation. Include manual findings in summaries, timeline, monthly totals, charts and XLSX exports with manual provenance.
 - Add comments and replies to manual and automatic findings independently of review decisions. Show Edited on revisions and retain replies under removed-comment placeholders. Preserve existing review notes and saved automatic analyses.
-- Store manual findings, comments and retry receipts in the existing database through additive migration `0025_manual_findings.sql`. Preserve existing data and allow user-controlled overlapping findings without automatic duplicate checks or merging. Back up app data before any eventual upgrade; this pending version is not a published release or installed-app update.
+- Store manual findings, comments and retry receipts in the existing database through additive migration `0025_manual_findings.sql`. Preserve existing data and allow user-controlled overlapping findings without automatic duplicate checks or merging. Back up complete app data before upgrading; publication does not itself update or restart an installed app.
+
+Published source `e3f8c31203bb8c3cbae19927cf2cc960ea0d4a80` as `v2026.11.28.1`, with the exact tracked tree approved in PR #27. Merged-main CI `46185303884` and tag CI `46185871303` each passed 1,126/1,126 tests and native AMD64/ARM64 hardened persistence smoke. Separate anonymous native pulls and source/version label checks passed in `46186505902`. The immutable two-platform image index is `sha256:f51367a2113f09907fbd4bc9dd443d2ff4b5ee6701aa03995758d9941e88aa54`. All 408 source-archive files match the tagged commit, and both public uploaded assets were anonymously downloaded and byte-verified. This documentation does not move the tag or replace its images. Store publication and backed-up on-device deployment remain separate stages; restoring older source is not a database rollback.
 
 ## 2026.11.27.2 — pending publication
 
