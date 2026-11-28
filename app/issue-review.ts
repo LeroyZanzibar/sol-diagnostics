@@ -45,7 +45,8 @@ export const dismissalReasons = ["Detection is not supported by the evidence", "
 export const resolutionReasons = ["Production recovery verified", "Repair completed", "Operational restriction ended", "Other"] as const;
 export const REVIEW_TOLERANCE = "Numerical changes must remain within both 1% and 1 kWh, for each energy total and the sum of absolute interval changes. Every interval must also remain within 1%. Event boundaries, coverage, zero/missing readings, detection basis and calculation/model versions must be unchanged. Comparisons use the last human-reviewed analysis, so small changes cannot accumulate unnoticed.";
 
-export function effectiveReviewStatus(issue:{evidenceSignature?:string},review?:IssueReview){
+export function effectiveReviewStatus(issue:{evidenceSignature?:string;origin?:string;status?:string},review?:IssueReview){
+ if(issue.origin==='manual')return issue.status||'Confirmed';
  if(!review||review.state.status==='Unreviewed')return 'Unreviewed';
  return (review.needsReview ?? (review.state.evidenceSignature!==issue.evidenceSignature))?'Needs review':review.state.status;
 }
