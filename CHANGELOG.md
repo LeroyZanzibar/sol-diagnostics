@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.11.28.1 — pending publication
+
+- Add manual findings directly from Findings with a short site-bound form for underperformance, outages and data issues. Save independently of analysis runs, default to Confirmed, and support editing/dismissal. Blank estimated loss is Unknown; explicit zero is accepted.
+- Distribute the user-entered total over available reporting irradiance, with elapsed-time fallback when no positive resource is available. Automatically update interval allocations and site-local reporting totals when inputs change, without rerunning analysis or requiring recalculation. Include manual findings in summaries, timeline, monthly totals, charts and XLSX exports with manual provenance.
+- Add comments and replies to manual and automatic findings independently of review decisions. Show Edited on revisions and retain replies under removed-comment placeholders. Preserve existing review notes and saved automatic analyses.
+- Store manual findings, comments and retry receipts in the existing database through additive migration `0025_manual_findings.sql`. Preserve existing data and allow user-controlled overlapping findings without automatic duplicate checks or merging. Back up app data before any eventual upgrade; this pending version is not a published release or installed-app update.
+
 ## 2026.11.27.2 — pending publication
 
 - Let Production Waterfall display the supplied numeric kWh values, including numeric partial months. Sum available values within the selected period without a completeness check or filling gaps with zero. Leave upstream source quality rules unchanged.

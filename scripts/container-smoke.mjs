@@ -11,6 +11,7 @@ import {runPerformancePersistenceSmoke} from './performance-persistence-smoke.mj
 import {runMonthlyPersistenceSmoke, verifyMonthlyPersistence} from './monthly-persistence-smoke.mjs';
 import {lossStorageProgram, runMonthlyLossPersistenceSmoke, verifyMonthlyLossPersistence} from './monthly-loss-persistence-smoke.mjs';
 import {runChartViewsPersistenceSmoke, verifyChartViewsPersistence} from './chart-views-persistence-smoke.mjs';
+import {manualFindingsStorageProgram, runManualFindingsPersistenceSmoke, verifyManualFindingsPersistence} from './manual-findings-persistence-smoke.mjs';
 
 const image = process.argv[2];
 assert.ok(image, 'Usage: node scripts/container-smoke.mjs IMAGE');
@@ -62,7 +63,7 @@ async function start() {
   await ready();
 }
 async function protectedEndpoints() {
-  for (const path of ['/', '/api/site-settings', '/api/user-settings', '/api/chart-views']) {
+  for (const path of ['/', '/api/site-settings', '/api/user-settings', '/api/chart-views', '/api/manual-findings', '/api/finding-comments']) {
     const response = await request(path, {authenticated: false});
     assert.equal(response.status, 401, `${path} must require authentication`);
     assert.match(response.headers.get('www-authenticate'), /^Basic /);
@@ -113,6 +114,11 @@ try {
   writeFileSync(monthlySnapshot, JSON.stringify(monthly.expected));
   const chartViewsSnapshot = join(root, 'chart-views-expected.json');
   writeFileSync(chartViewsSnapshot, JSON.stringify(chartViews.expected));
+  const manualStorage = siteId => JSON.parse(docker('exec', name, 'node', '--input-type=module',
+    '-e', manualFindingsStorageProgram, '/data', siteId));
+  const manual = await runManualFindingsPersistenceSmoke({api, request, storage: manualStorage});
+  const manualSnapshot = join(root, 'manual-findings-expected.json');
+  writeFileSync(manualSnapshot, JSON.stringify(manual.expected), {flag: 'wx'});
   const objectCheck = `
     import assert from 'node:assert/strict';
     import {LocalDatabase,LocalBucket} from './selfhost/storage.mjs';
@@ -125,6 +131,9 @@ try {
     } finally {db.close();}
   `;
   const persisted = async () => {
+    await verifyManualFindingsPersistence({api, storage: manualStorage,
+      expected: JSON.parse(readFileSync(manualSnapshot, 'utf8'))});
+    console.log('PASS: exact manual findings/comments/receipts before GET, positive known loss with Unknown/0, removed-parent reply and idempotent write retries.');
     await verifyMonthlyLossPersistence({api, storage: lossStorage,
       expected: JSON.parse(readFileSync(lossSnapshot, 'utf8'))});
     console.log('PASS: positive Confirmed/Unconfirmed totals and exact persisted loss payload before recomputing GET.');
@@ -158,7 +167,7 @@ try {
     if (i === 89) throw Error('Image HEALTHCHECK did not become healthy');
     await delay(1000);
   }
-  console.log('PASS: non-root/read-only startup, healthcheck, HTTP auth, CSRF rejection, SQLite, uploaded bytes, canonical readings/receipts, monthly data and saved chart views survive restart and recreation.');
+  console.log('PASS: non-root/read-only startup, healthcheck, HTTP auth, CSRF rejection, SQLite, uploaded bytes, canonical readings/receipts, monthly data, saved chart views and manual findings/comments/receipts survive restart and recreation.');
 } catch (error) {
   console.error('Container smoke failure:', error);
   try { console.error(docker('logs', '--tail', '150', name)); } catch {}
