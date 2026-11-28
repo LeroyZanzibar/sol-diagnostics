@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {setImmediate as yieldNow} from 'node:timers/promises';
 import {MonthlyStore} from './monthly-store.mjs';
+import {reportingIrradianceSelection} from '../db/reporting-irradiance.mjs';
 
 import {fraction,add,multiply,projectionRows,calculatedRows,MonthlyError} from '../app/monthly-domain.mjs';
 
@@ -86,23 +87,7 @@ export class MonthlyService {
     // Competing series have no approved selection policy: never guess or sum.
     const expectedChannelId=expectedChannels.size===1?expectedChannels.keys().next().value:null;
     const expectedUnavailableReason=expectedChannels.size>1?'Hourly Expected Production is unavailable: multiple site-level Expected Production channels are imported. No series is selected or combined. Insolation and manual monthly data are unaffected.':null;
-    // Historical Irradiance / POA irradiance names on one mapped equipment
-    // are one logical series. Repeated channels of the same measurement remain
-    // independent candidates: never silently merge distinct series or sensors.
-    const byEquipment=new Map();
-    for(const c of channels.values()){const list=byEquipment.get(c.equipmentId)||[];list.push(c);byEquipment.set(c.equipmentId,list);}
-    const groups=[];
-    for(const list of byEquipment.values()){
-      const aliases=list.filter(c=>c.measurement!=='GHI irradiance');
-      if(aliases.length===2&&new Set(aliases.map(c=>c.measurement)).size===2)groups.push(aliases);
-      else groups.push(...aliases.map(c=>[c]));
-      groups.push(...list.filter(c=>c.measurement==='GHI irradiance').map(c=>[c]));
-    }
-    const candidates=groups.map(list=>{list.sort((a,b)=>a.id.localeCompare(b.id));return {...list[0],channelIds:list.map(c=>c.id)};}).sort((a,b)=>a.id.localeCompare(b.id));
-    const saved=configuration.irradianceChannelId;
-    const selected=saved?candidates.find(c=>c.channelIds.includes(saved)):(candidates.length===1?candidates[0]:null);
-    const selectedChannelId=selected?(saved??selected.id):null;
-    const selectionRequired=!!saved&&!selected||!saved&&candidates.length>1;
+    const {candidates,selected,selectedChannelId,selectionRequired}=reportingIrradianceSelection(channels.values(),configuration.irradianceChannelId);
     const poa={state:selectionRequired?'selection-required':selected?'selected':'missing',selectedSourceId:selectedChannelId,candidates:[],reason:selectionRequired?'Select one uploaded POA equipment series; independent series are never combined.':selected?null:'No uploaded irradiance series is available.'};
     const months={},bounds=new Map(),quality=new QualityReader(this.database,this.bucket,siteId);let count=0;
     function target(month){

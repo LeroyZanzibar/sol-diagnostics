@@ -5,6 +5,9 @@ import {LocalDatabase, LocalBucket} from '../selfhost/storage.mjs';
 import {PerformanceStoreManager} from '../selfhost/performance-store.mjs';
 import {MonthlyService} from '../selfhost/monthly-rollups.mjs';
 import * as domain from '../app/monthly-domain.mjs';
+import {FindingStore} from '../db/finding-store.mjs';
+import * as resource from '../db/reporting-irradiance.mjs';
+import {allocateManualLoss} from '../app/manual-loss.mjs';
 import {loadSource} from './source-module.mjs';
 
 export const plain = value => JSON.parse(JSON.stringify(value));
@@ -86,11 +89,12 @@ export function fixture(t) {
     decide: (runId, issue, status, patch) => seedConfirmedLossReview({db, bucket}, runId, issue, status, patch),
     async reopen() {await runtime.stop(); performance.close(); db.close(); open();},
     bindings(overrides = {}) {
-      const bindings = {...domain, ...time, ...periods, ...visibility, ...cleanup, ...review, ...checkpoint, ...availability,
+      const bindings = {structuredClone, ...domain, ...time, ...periods, ...visibility, ...cleanup, ...review, ...checkpoint, ...availability,
         getDatabaseBinding: () => db, getBucketBinding: () => bucket, optionalPerformanceStoreManager: () => performance};
       const history = load('app/api/analysis-history/service.ts', bindings);
       const reviews = load('app/api/issue-reviews/service.ts', {...bindings, ...history});
-      return {...bindings, ...history, ...reviews, ...overrides};
+      const manual = load('app/api/manual-findings/service.ts', {...bindings, FindingStore, ...resource, allocateManualLoss});
+      return {...bindings, ...history, ...reviews, ...manual, ...overrides};
     },
     service(overrides = {}) {
       return existsSync('app/api/monthly-data/confirmed-loss.ts') ? load('app/api/monthly-data/confirmed-loss.ts', f.bindings(overrides)) : {};

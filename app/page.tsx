@@ -11,6 +11,8 @@ import { clipIssueToReport, localMoment, siteWallTime, type IntervalLoss, type P
 import ManageAnalyses from "./ManageAnalyses";
 import {useDataFreshness,matchesDataFreshness,freshnessLabel,freshnessOptions,type DataFreshnessFilter} from "./data-freshness";
 import IssueReviewDialog from "./IssueReviewDialog";
+import ManualFindingDialog from './ManualFindingDialog';
+import './manual-findings.css';
 import ReviewWorkbench from "./ReviewWorkbench";
 import {useMaintenanceWindows} from "./MaintenanceWindows";
 import {maintenanceMatch} from "./review-groups";
@@ -63,6 +65,7 @@ type Severity = "critical" | "high" | "medium";
 type IssueCategory = "Performance" | "Data quality" | "Communications";
 type IssueConfidence = "confirmed" | "model-based";
 type PerformanceIssue = {
+  origin?:'manual';status?:string;version?:number;
   recurringId?:string;isRecurring?:boolean;
   recurringLossKwh?: number; recurringIssueCount?: number;
   eventKey?:string; evidenceSignature?:string; confidenceDetail?:ConfidenceDetail;
@@ -79,6 +82,8 @@ type PerformanceIssue = {
     | "Site outage"
     | "Equipment outage"
     | "Underperformance"
+    | "Outage"
+    | "Data issue"
     | "Data gap"
     | "Communication issue";
   category: IssueCategory;
@@ -430,6 +435,16 @@ export default function Home() {
   const analysisSiteRef = useRef(activeSiteId);
   analysisSiteRef.current = activeSiteId;
   const [performanceRevision, setPerformanceRevision] = useState(0);
+  const [manualState,setManualState]=useState<{siteId:string;issues:PerformanceIssue[];ready:boolean;error:string;retrievedAt?:string}>({siteId:'',issues:[],ready:false,error:''});
+  const [manualDialog,setManualDialog]=useState<PerformanceIssue|'new'|null>(null);
+  const [manualRevision,setManualRevision]=useState(0);
+  const manualIssues=manualState.siteId===activeSiteId?manualState.issues:[];
+  useEffect(()=>{
+    const c=new AbortController();setManualState({siteId:activeSiteId,issues:[],ready:false,error:''});setManualDialog(null);
+    if(activeSiteId)fetch(`/api/manual-findings?siteId=${encodeURIComponent(activeSiteId)}`,{signal:c.signal,cache:'no-store'}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error);if(!c.signal.aborted)setManualState({siteId:activeSiteId,issues:d.issues,ready:true,error:'',retrievedAt:new Date().toISOString()});}).catch(e=>{if(!c.signal.aborted)setManualState({siteId:activeSiteId,issues:[],ready:false,error:e.message});});
+    return()=>c.abort();
+  },[activeSiteId,performanceRevision,manualRevision,view]);
+  function savedManual(items:PerformanceIssue[]){setManualState({siteId:activeSiteId,issues:items,ready:true,error:'',retrievedAt:new Date().toISOString()});setManualDialog(null);}
   const [analysisSelection,setAnalysisSelection]=useState({siteId:"",runId:""});
   const selectedRunId=analysisSelection.siteId===activeSiteId?analysisSelection.runId:"";
   const performanceLoadRef=useRef({scope:"",generation:0});
@@ -447,7 +462,7 @@ export default function Home() {
   const [reviewScope,setReviewScope]=useState("");
   const analysisRunId=performance?.issueDatabase?.analysisRunId||String(performance?.methodology?.analysisId||selectedRunId||"");
   const freshness=useDataFreshness(activeSiteId,analysisRunId,`${performanceRevision}:${view}`);
-  const freshnessReady=freshnessFilter==='all'||freshness.ready;
+  const freshnessReady=!analysisRunId||freshnessFilter==='all'||freshness.ready;
   const freshnessMatches=matchesDataFreshness(freshnessFilter,freshness.assessment.status,freshness.ready);
   function changeFreshness(value:DataFreshnessFilter){setFreshnessFilter(value);setSelectedFindings([]);setIssuePage(0);}
   function selectAnalysis(runId:string){if(runId===selectedRunId)return;performanceLoadRef.current.generation++;currentReviewScope.current="";analysisViewRef.current={siteId:activeSiteId,selectedRunId:runId,analysisRunId:""};setAnalysisSelection({siteId:activeSiteId,runId});setPerformance(null);setReviewTarget(null);setSelectedFindings([]);setIssuePage(0);}
@@ -479,7 +494,7 @@ export default function Home() {
   }
   const currentReviewScope=useRef("");
   currentReviewScope.current=`${activeSiteId}:${analysisRunId}`;
-  const reviewsReady=userSettingsReady&&!!reviewsRetrievedAt&&!reviewError&&reviewScope===`${activeSiteId}:${analysisRunId}`;
+  const reviewsReady=userSettingsReady&&(!analysisRunId||!!reviewsRetrievedAt&&!reviewError&&reviewScope===`${activeSiteId}:${analysisRunId}`);
   const reportingReady=reviewsReady&&freshnessReady;
   useEffect(()=>{
     const controller=new AbortController();setReviews({});setReviewsRetrievedAt("");setReviewError("");
@@ -558,13 +573,14 @@ export default function Home() {
   const activeSite =
     managedSites.find((site) => site.id === activeSiteId) || managedSites[0];
   const issues = useMemo(
-    () => (performance?.analysis?.issues || []).filter(issue=>issue.type!=="Underperformance"),
-    [performance],
+    () => [...(performance?.analysis?.issues || []).filter(issue=>issue.type!=="Underperformance"),...manualIssues],
+    [performance,manualState,activeSiteId],
   );
-  function openReview(id:string){const issue=issues.find(i=>i.id===id);if(issue&&isIssueVisible(issue,visibility))setReviewTarget(issue);}
+  function openReview(id:string){const issue=issues.find(i=>i.id===id);if(issue&&isIssueVisible(issue,visibility)){if(issue.origin==='manual')setManualDialog(issue);else setReviewTarget(issue);}}
+  const hasFindingsData=!!performance?.hasData||manualIssues.length>0;
   const outageOnlyAnalysis=Number(performance?.methodology?.calculationVersion)>=29;
   const reportTimezone = performance?.timezone || performance?.timeZone || performance?.summary?.timezone || performance?.analysis?.timezone || issues[0]?.timezone || "Site local time";
-  const freshnessIssues=useMemo(()=>freshnessMatches?issues:[],[issues,freshnessMatches]);
+  const freshnessIssues=useMemo(()=>issues.filter(issue=>issue.origin==='manual'||freshnessMatches),[issues,freshnessMatches]);
   const periodIssues = useMemo(() => freshnessIssues.flatMap(issue => {
     const clipped = clipIssueToReport(issue, reportRange);
     return clipped ? [clipped] : [];
@@ -578,7 +594,7 @@ export default function Home() {
   const hiddenIssues=reportingReady?periodIssues.filter(issue=>!isIssueVisible(issue,visibility)&&matchesAnalystFilter(issue)):[];
   const visibilityHidden={count:hiddenIssues.length,knownLossKwh:hiddenIssues.reduce((sum,issue)=>sum+(issue.lossUnknown?0:issue.estimatedLossKwh||0),0),unknownLossCount:hiddenIssues.filter(issue=>issue.lossUnknown||issue.estimatedLossKwh==null).length};
   const reviewTotals=reviewLossSummary(enabledPeriodIssues,reviews);
-  const reportContext:ReportContext={freshnessFilter,dataFreshness:freshness.assessment,freshnessReady,issueVisibility:visibility,visibilityHidden,maintenanceWindows:maintenance.windows,maintenanceRetrievedAt:maintenance.retrievedAt,maintenanceError:maintenance.error,methodology:performance?.methodology,analysisId:analysisRunId,reviewFilter,reviews,reviewRetrievedAt:reviewsReady?reviewsRetrievedAt:"",reviewTotals:reportingReady?reviewTotals:undefined,excludedIssues:reportingReady?enabledPeriodIssues.filter(i=>reviewStatus(i)==="Dismissed"):[],filters:{...filters,reportRange,sort,columnOrder:issueColumns.map(c=>c.id),lossThreshold:outageOnlyAnalysis?performance?.analysis.issueLossThresholdKwh:undefined,issueVisibility:visibility},issues:reportIssues};
+  const reportContext:ReportContext={freshnessFilter,dataFreshness:freshness.assessment,freshnessReady,issueVisibility:visibility,visibilityHidden,maintenanceWindows:maintenance.windows,maintenanceRetrievedAt:maintenance.retrievedAt,maintenanceError:maintenance.error,methodology:performance?.methodology,analysisId:analysisRunId,reviewFilter,reviews,reviewRetrievedAt:reviewsReady?(reviewsRetrievedAt||manualState.retrievedAt||""):"",reviewTotals:reportingReady?reviewTotals:undefined,excludedIssues:reportingReady?enabledPeriodIssues.filter(i=>reviewStatus(i)==="Dismissed"):[],filters:{...filters,reportRange,sort,columnOrder:issueColumns.map(c=>c.id),lossThreshold:outageOnlyAnalysis?performance?.analysis.issueLossThresholdKwh:undefined,issueVisibility:visibility},issues:reportIssues};
   const visibleIssues = useMemo(
     () =>
       reportIssues
@@ -641,7 +657,7 @@ export default function Home() {
     [reportIssues, filters, sort],
   );
   const pageRows=visibleIssues.slice(issuePage*100,issuePage*100+100);
-  const pageOccurrenceIds=pageRows.map(issue=>issue.id);
+  const pageOccurrenceIds=pageRows.filter(issue=>issue.origin!=='manual').map(issue=>issue.id);
   const hasFilters = Object.values(filters).some(Boolean);
   const activeFilterCount = Object.values(filters).filter(
     (value) => String(value).trim() !== "",
@@ -1126,7 +1142,8 @@ export default function Home() {
         return (
           <>
             <strong>{issue.name}</strong>
-            <button className="issue-review-button" disabled={!analysisRunId||!issue.eventKey} onClick={()=>setReviewTarget(issues.find(i=>i.id===issue.id)||issue)}>{reviewStatus(issue)} · Review</button>
+            {issue.origin==='manual'&&<span className="manual-badge">Manual</span>}
+            <button className="issue-review-button" disabled={issue.origin!=='manual'&&(!analysisRunId||!issue.eventKey)} onClick={()=>openReview(issue.id)}>{reviewStatus(issue)} · {issue.origin==='manual'?'Edit / comments':'Review / comments'}</button>
             {issue.eventKey&&reviews[issue.eventKey]&&<small>{reviews[issue.eventKey].state.classification} · {reviews[issue.eventKey].state.resolution}</small>}
             <small>{issue.description}</small>
             {maintenance.windows.filter(w=>maintenanceMatch(issues.find(i=>i.id===issue.id)||issue,w)).map(w=><small className="maintenance-match" key={w.id}>{w.state.title} · {maintenanceMatch(issues.find(i=>i.id===issue.id)||issue,w)==="full"?"Maintenance window covers this finding":"Partial maintenance overlap"}</small>)}
@@ -1257,7 +1274,7 @@ export default function Home() {
     }
   }
   function exportIssuesXlsx() {
-    if (!performance?.hasData||!reviewsReady||!freshnessReady) return;
+    if (!hasFindingsData||!reviewsReady||!freshnessReady) return;
     const rows = [
       issueColumns.flatMap((column) => csvColumn(column.id)),
       ...visibleIssues.map((issue) =>
@@ -1395,7 +1412,7 @@ export default function Home() {
   </div>;
   function selectFindings(ids:string[],checked:boolean){
     if(selectedRunId||!reviewsReady)return;
-    const allowed=new Set(visibleIssues.map(i=>i.id));
+    const allowed=new Set(visibleIssues.filter(i=>i.origin!=='manual').map(i=>i.id));
     const next=checked?[...new Set([...selectedFindings,...ids.filter(id=>allowed.has(id))])]:selectedFindings.filter(id=>!ids.includes(id));
     if(next.length>500){notify("Select up to 500 findings per action. Your selection was not changed.");return;}setSelectedFindings(next);
   }
@@ -1405,7 +1422,7 @@ export default function Home() {
   }
   function savedReview(result:SavedIssueReview,advance=false){
     if(currentReviewScope.current!==`${activeSiteId}:${analysisRunId}`)return;
-    const next=advance?nextReviewFinding(visibleIssues,reviewTarget?.id||'',reviews):undefined;
+    const next=advance?nextReviewFinding(visibleIssues.filter(i=>i.origin!=='manual'),reviewTarget?.id||'',reviews):undefined;
     savedBulkReviews(result.reviews,result.retrievedAt);
     setReviewTarget(next?(issues.find(i=>i.id===next.id)||next):null);
     notify(result.review.state.status==="Dismissed"?"Finding dismissed and excluded from reported loss.":"Review saved.");
@@ -1612,7 +1629,7 @@ export default function Home() {
               {analysisControlError && <p role="alert">{analysisControlError}</p>}
             </div>}
             {reviewControls}
-            <ReviewWorkbench key={`${activeSiteId}:${analysisRunId}`} siteId={activeSiteId} runId={analysisRunId} visible={visibleIssues} originals={issues} reviews={reviews} selected={selectedFindings} onClear={()=>setSelectedFindings([])} onUpdated={savedBulkReviews} readOnly={!!selectedRunId||!reviewsReady}/>
+            <ReviewWorkbench key={`${activeSiteId}:${analysisRunId}`} siteId={activeSiteId} runId={analysisRunId} visible={visibleIssues.filter(i=>i.origin!=='manual')} originals={issues.filter(i=>i.origin!=='manual')} reviews={reviews} selected={selectedFindings} onClear={()=>setSelectedFindings([])} onUpdated={savedBulkReviews} readOnly={!!selectedRunId||!reviewsReady}/>
             {(reportRange.from || reportRange.through) && reportIssues.some(issue => issue.reportClipped && issue.estimatedLossKwh === null) && <p role="status">Some overlapping issues lack reliable interval loss evidence. Their loss within this reporting period is shown as Unknown; reanalyze the latest upload to refresh the evidence.</p>}
             <div
               className={`status-strip ${performance?.hasData ? "" : "empty"}`}
@@ -1643,7 +1660,7 @@ export default function Home() {
                   <span>{reviewFilter==="All findings"||reviewFilter==="Dismissed"?"DETECTED FINDINGS (AUDIT)":"REPORTED FINDINGS"}</span>
                 </div>
                 <strong>
-                  {performance?.hasData&&reportingReady ? visibleIssueMetrics.count : "—"}
+                  {hasFindingsData&&reportingReady ? visibleIssueMetrics.count : "—"}
                 </strong>
                 <p>
                   {performance?.hasData
@@ -1656,7 +1673,7 @@ export default function Home() {
                   <span>{reviewFilter==="All findings"||reviewFilter==="Dismissed"?"DETECTED ENERGY LOSS (AUDIT)":"REPORTED ENERGY LOSS"}</span>
                 </div>
                 <strong>
-                  {performance?.hasData && reportingReady
+                  {hasFindingsData && reportingReady
                     ? formatEnergy(visibleIssueMetrics.lossKwh)
                     : "—"}
                 </strong>
@@ -1671,7 +1688,7 @@ export default function Home() {
                   <span>AFFECTED DAYS</span>
                 </div>
                 <strong>
-                  {performance?.hasData&&reportingReady
+                  {hasFindingsData&&reportingReady
                     ? visibleIssueMetrics.affectedDays
                     : "—"}
                 </strong>
@@ -1697,6 +1714,7 @@ export default function Home() {
                   </p>
                 </div>
                 <div className="table-actions">
+                  <button className="primary-btn" disabled={!activeSiteId} onClick={()=>setManualDialog('new')}>Add finding</button>
                   <span>
                     {visibleIssues.length} of {enabledAnalysisIssues.length} enabled findings
                     {activeFilterCount
@@ -1709,7 +1727,7 @@ export default function Home() {
                   <button
                     className="secondary-btn export-btn"
                     onClick={exportIssuesXlsx}
-                    disabled={!performance?.hasData||!reviewsReady||!freshnessReady}
+                    disabled={!hasFindingsData||!reviewsReady||!freshnessReady}
                     title="Export the currently visible findings in the displayed column order"
                   >
                     Export XLSX <b aria-hidden="true">↓</b>
@@ -1727,7 +1745,8 @@ export default function Home() {
                 <summary>Column order</summary>
                 <ol>{issueColumns.map((column, index) => <li key={column.id}><span>{column.label}</span><button aria-label={`Move ${column.label} earlier`} disabled={index === 0} onClick={() => reorderColumn(column.id, issueColumns[index - 1].id, false)}>↑</button><button aria-label={`Move ${column.label} later`} disabled={index === issueColumns.length - 1} onClick={() => reorderColumn(column.id, issueColumns[index + 1].id, true)}>↓</button></li>)}</ol>
               </details>
-              {analysisState && !performance?.hasData ? (
+              {manualState.error&&<p role="alert">Manual findings unavailable: {manualState.error} <button className="secondary-btn" onClick={()=>setManualRevision(x=>x+1)}>Retry manual findings</button></p>}
+              {analysisState && !hasFindingsData ? (
                 <div className="performance-empty" aria-live="polite">
                   <strong>{analysisState.status === "canceling" || analysisAction === "cancel" ? "Canceling analysis…"
                     : analysisState.status === "canceled" ? "Analysis canceled"
@@ -1756,7 +1775,7 @@ export default function Home() {
                   </div>
                   {analysisControlError && <p role="alert">{analysisControlError}</p>}
                 </div>
-              ) : performance === null ? (
+              ) : performance === null && !manualIssues.length ? (
                 <div className="performance-empty">
                   <span>⌁</span>
                   <strong>
@@ -1771,7 +1790,7 @@ export default function Home() {
                   </p>
                   <small>{analysisLoadMode === "analyzing" ? "Preparing analysis…" : "Checking for saved results or an active analysis…"}</small>
                 </div>
-              ) : !performance.hasData ? (
+              ) : performance && !hasFindingsData ? (
                 <div className="performance-empty">
                   <span>↥</span>
                   <strong>{performance.error ? "Analysis could not complete" : performance.publicationSkipped ? "Analysis saved in history" : performance.analysisRequired ? "Performance data is ready to analyze" : "Import performance data to begin"}</strong>
@@ -1789,7 +1808,7 @@ export default function Home() {
                     Open performance data
                   </button>
                 </div>
-              ) : !issues.length ? (
+              ) : performance && !issues.length ? (
                 <div className="performance-empty">
                   <span>✓</span>
                   <strong>
@@ -1899,7 +1918,7 @@ export default function Home() {
                     <tbody>
                       {pageRows.map(issue => (
                         <tr key={issue.id}>
-                          <td className="issue-select-column"><input type="checkbox" aria-label={`Select ${issue.equipmentName} ${issue.type} ${issue.startDateTime}`} disabled={!!selectedRunId||!reviewsReady} checked={selectedFindings.includes(issue.id)} onChange={e=>selectFindings([issue.id],e.target.checked)}/></td>
+                          <td className="issue-select-column"><input type="checkbox" aria-label={`Select ${issue.equipmentName} ${issue.type} ${issue.startDateTime}`} disabled={issue.origin==='manual'||!!selectedRunId||!reviewsReady} checked={selectedFindings.includes(issue.id)} onChange={e=>selectFindings([issue.id],e.target.checked)}/></td>
                           {issueColumns.map((column) => (
                             <td
                               key={column.id}
@@ -2415,6 +2434,7 @@ export default function Home() {
           </section>
         )}
       </section>
+      {manualDialog&&<ManualFindingDialog key={`${activeSiteId}:${manualDialog==='new'?'new':manualDialog.id}`} siteId={activeSiteId} siteName={activeSite?.name||'Site'} issue={manualDialog==='new'?undefined:manualDialog} onClose={()=>setManualDialog(null)} onSaved={savedManual}/>}
       {reviewTarget&&<IssueReviewDialog key={`${activeSiteId}:${analysisRunId}:${reviewTarget.id}`} siteId={activeSiteId} runId={analysisRunId} issueId={reviewTarget.id} name={reviewTarget.name} maintenanceContext={maintenance.windows.filter(w=>maintenanceMatch(reviewTarget,w)).map(w=>({window:w,coverage:maintenanceMatch(reviewTarget,w)!}))} readOnly={!!selectedRunId} onParentReview={openReview} hasNext={!reviewTarget.isRecurring&&visibleIssues.some(i=>i.id!==reviewTarget.id&&["Unreviewed","Needs review"].includes(reviewStatus(i)))} onClose={()=>setReviewTarget(null)} onSaved={savedReview}/>}
       {toast && (
         <div className="toast" role="status">

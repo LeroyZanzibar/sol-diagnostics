@@ -1,6 +1,19 @@
 import { sql } from "drizzle-orm";
 import { check, index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
+export const manualFindings = sqliteTable('manual_findings', {
+  id:text('id').primaryKey().notNull(), siteId:text('site_id').notNull().references(()=>siteSettings.id,{onDelete:'cascade'}),
+  version:integer('version').notNull(), payloadJson:text('payload_json').notNull(), createdAt:text('created_at').notNull(), updatedAt:text('updated_at').notNull(),
+},table=>[index('manual_findings_site_idx').on(table.siteId),check('manual_findings_version',sql`${table.version} >= 1`)]);
+export const findingComments = sqliteTable('finding_comments', {
+  id:text('id').primaryKey().notNull(),siteId:text('site_id').notNull().references(()=>siteSettings.id,{onDelete:'cascade'}),findingKey:text('finding_key').notNull(),
+  parentId:text('parent_id').references(():any=>findingComments.id),body:text('body'),author:text('author').notNull(),version:integer('version').notNull(),
+  createdAt:text('created_at').notNull(),editedAt:text('edited_at'),removedAt:text('removed_at'),
+},table=>[index('finding_comments_thread_idx').on(table.siteId,table.findingKey,table.createdAt,table.id),check('finding_comments_version',sql`${table.version} >= 1`),check('finding_comments_removed',sql`(${table.body} IS NOT NULL AND ${table.removedAt} IS NULL) OR (${table.body} IS NULL AND ${table.removedAt} IS NOT NULL)`)]);
+export const findingRequests = sqliteTable('finding_requests', {
+  siteId:text('site_id').notNull().references(()=>siteSettings.id,{onDelete:'cascade'}),requestId:text('request_id').notNull(),payloadJson:text('payload_json').notNull(),responseJson:text('response_json').notNull(),
+},table=>[primaryKey({columns:[table.siteId,table.requestId]})]);
+
 export const monthlyUnconfirmedLoss = sqliteTable('monthly_unconfirmed_loss', {
   siteId:text('site_id').primaryKey().notNull().references(()=>siteSettings.id,{onDelete:'cascade'}),
   calculationVersion:integer('calculation_version').notNull(),

@@ -1,3 +1,4 @@
+import {readManualFindings} from '../manual-findings/service';
 import {getBucketBinding, getDatabaseBinding, type SynchronousDatabaseReader, type SynchronousDatabaseWriter} from '../../../db/binding';
 import {optionalPerformanceStoreManager} from '../../../db/performance-store';
 import {DEPOT_CLEANUP_ID, DEPOT_SITE_ID} from '../../../db/depot-performance-cleanup';
@@ -179,6 +180,26 @@ function unconfirmedResult(source:MonthlyConfirmedLoss):MonthlyUnconfirmedLoss {
     return [month, {...rest, unconfirmedCount:confirmedCount, reason:reason(metric.reason)}];
   }))};
 }
+function composeManualLoss(result:ReviewedLosses, issues:any[]):ReviewedLosses {
+  if(!issues.length)return result;
+  const composed=structuredClone(result);
+  for(const issue of issues){
+    if(issue.status==='Dismissed')continue;
+    const confirmed=issue.status==='Confirmed',target=confirmed?composed.confirmedLoss:composed.unconfirmedLoss;
+    const count=confirmed?'confirmedCount':'unconfirmedCount';
+    const hadAutomatic=target.state==='current';
+    target.state='current';target.timezone??=issue.timezone;
+    if(!hadAutomatic)target.reason='Manual findings only; no available current automated analysis for this site.';
+    for(const part of issue.summaryPeriods){
+      const month=siteWallTime(part.startDateTime,issue.timezone).slice(0,7);
+      const metric:any=target.months[month]??=(confirmed?{value:fraction('0'),state:'complete',confirmedCount:0,unknownCount:0,reason:null}:{value:fraction('0'),state:'complete',unconfirmedCount:0,unknownCount:0,reason:null});
+      metric[count]++;
+      if(part.estimatedLossKwh===null){metric.unknownCount++;metric.state='partial';metric.reason='Known estimated loss subtotal; manual findings with unknown loss are excluded.';}
+      else if(metric.value!==null)metric.value=add(metric.value,numericFraction(part.estimatedLossKwh));
+    }
+  }
+  return composed;
+}
 const pairAbsent = (source:MonthlyConfirmedLoss):ReviewedLosses => ({confirmedLoss:source, unconfirmedLoss:unconfirmedResult(source)});
 
 /** Both partitions share one publication/review fence. Persist only derived
@@ -216,22 +237,25 @@ export async function readMonthlyReviewedLoss(siteId:string, persist = true):Pro
       // current input and all relevant review versions after every async read.
       const fence = (read:SynchronousDatabaseReader) => selection(read, siteId).signature === source.signature &&
         (versions === undefined || reviewVersions(read, siteId, keys) === versions);
+      const automaticResult=result;
+      const compose=(read:SynchronousDatabaseReader)=>{result=composeManualLoss(automaticResult,readManualFindings(siteId,read));};
       let stable:boolean;
       try {
         stable = persist && db.withSynchronousWrite ? db.withSynchronousWrite((write:SynchronousDatabaseWriter) => {
           if (!fence(write)) return false;
+          compose(write);
           write.run(`INSERT INTO monthly_unconfirmed_loss(site_id,calculation_version,publication_identity,review_identity,payload_json)
             VALUES (?,1,?,?,?) ON CONFLICT(site_id) DO UPDATE SET calculation_version=excluded.calculation_version,
             publication_identity=excluded.publication_identity,review_identity=excluded.review_identity,payload_json=excluded.payload_json
             WHERE calculation_version<>excluded.calculation_version OR publication_identity<>excluded.publication_identity
             OR review_identity<>excluded.review_identity OR payload_json<>excluded.payload_json`, siteId, source.signature, versions ?? '[]', JSON.stringify(result.unconfirmedLoss));
           return true;
-        }) : db.withSynchronousRead(fence);
+        }) : db.withSynchronousRead((read:SynchronousDatabaseReader)=>{if(!fence(read))return false;compose(read);return true;});
         if (persist && !db.withSynchronousWrite) throw new SourceUnavailable('Derived monthly loss storage is unavailable.');
       } catch {
         // A derived-cache failure cannot invalidate an independently read Confirmed
         // result or block utility saves. Never claim an unpersisted value is current.
-        stable = db.withSynchronousRead(fence);
+        stable = db.withSynchronousRead((read:SynchronousDatabaseReader)=>{if(!fence(read))return false;compose(read);return true;});
         result.unconfirmedLoss = unconfirmedResult(absent('unavailable', 'Derived monthly loss storage is unavailable.', source.run?.id || null));
       }
       if (stable) return result;

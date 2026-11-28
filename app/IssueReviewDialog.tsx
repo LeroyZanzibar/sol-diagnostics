@@ -1,5 +1,6 @@
 "use client";
 import SharedReductionEvidence from './SharedReductionEvidence';
+import FindingComments from './FindingComments';
 import {useEffect,useRef,useState} from 'react';
 import {confidenceLevels,operationalCauses,reviewStatuses,dismissalReasons,resolutionReasons,type IssueReview,type ReviewState,type SavedIssueReview} from './issue-review';
 import type {MaintenanceWindow} from './review-groups';
@@ -113,6 +114,7 @@ export default function IssueReviewDialog({siteId,runId,issueId,name,onClose,onS
    {error&&<p role="alert" className="import-error">{error}</p>}
    {state&&!readOnly&&<footer>{hasNext&&<button disabled={busy} className="secondary-btn" onClick={()=>void save(state.status==='Unreviewed'?'Confirmed':undefined,true)}>{state.status==='Unreviewed'?'Confirm & next':'Save & next'}</button>}<button disabled={busy} className="primary-btn" onClick={()=>void save()}>{busy?'Saving…':state.status==='Dismissed'?'Save dismissal':'Save review'}</button></footer>}
    {hasNext&&!readOnly&&<p className="review-next-help">Next opens the next unreviewed or changed finding in your current filtered list.</p>}
+   <FindingComments key={url} siteId={siteId} runId={runId} issueId={issueId}/>
    <details className="review-audit"><summary>Review history ({review?.version||0} changes)</summary>
     {!audit.length&&<p>No saved review yet.</p>}
     {audit.map(a=>{const s=JSON.parse(a.state);return <article key={a.version}>

@@ -169,6 +169,20 @@
       "when": 1795445707521,
       "tag": "0023_chart_views",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1795883759939,
+      "tag": "0024_monthly_unconfirmed_loss",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1795883759939,
+      "tag": "0025_manual_findings",
+      "breakpoints": true
     }
   ]
 }

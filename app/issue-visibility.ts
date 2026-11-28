@@ -42,7 +42,8 @@ export function issueVisibilityKey(issue: {type: string; equipmentType?: string}
   }
 }
 
-export function isIssueVisible(issue: {type: string; equipmentType?: string}, preferences: IssueVisibility): boolean {
+export function isIssueVisible(issue: {type: string; equipmentType?: string; origin?:string}, preferences: IssueVisibility): boolean {
+  if (issue.origin === 'manual') return true;
   // A retired known detector is not an unknown future type. Never revive saved findings.
   if (issue.type === 'Underperformance') return false;
   const key = issueVisibilityKey(issue);
