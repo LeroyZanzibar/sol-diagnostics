@@ -6,6 +6,7 @@ import {PerformanceStoreManager} from './performance-store.mjs';
 import {ManualVcomStore} from './manual-vcom-store.mjs';
 import {ManualVcomDriver} from './manual-vcom-driver.mjs';
 import {MonthlyService} from './monthly-rollups.mjs';
+import {MapMonitorService} from './map-monitor.mjs';
 
 const password=process.env.SOL_PASSWORD_FILE?readFileSync(process.env.SOL_PASSWORD_FILE,'utf8').trim():process.env.SOL_PASSWORD;
 const username=process.env.SOL_USERNAME||'admin';
@@ -19,7 +20,8 @@ const bucket=new LocalBucket(database,resolve(data,'objects'));await bucket.coll
 const performance=new PerformanceStoreManager(resolve(data,'performance'));
 const manualVcom=new ManualVcomDriver({store:new ManualVcomStore({database,dataDirectory:data}),username,password});
 const monthly=new MonthlyService({database,bucket,performance});
-const runtime={database,bucket,performance,manualVcom,monthly,cleanup:undefined};
+const mapMonitor=new MapMonitorService({database,dataDirectory:data});
+const runtime={database,bucket,performance,manualVcom,monthly,mapMonitor,cleanup:undefined};
 globalThis[Symbol.for('sol-diagnostics.runtime')]=runtime;
 globalThis.FixedLengthStream=LocalFixedLengthStream;
 const {startProdServer}=await import('vinext/server/prod-server');
