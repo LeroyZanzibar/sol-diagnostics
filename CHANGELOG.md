@@ -1,11 +1,13 @@
 # Changelog
 
-## 2026.11.29.1 — pending publication
+## 2026.11.29.1 — published November 29, 2026
 
 - Run VCOM status monitoring directly inside the self-hosted Sol Diagnostics server, independently of browser activity or Hermes. Reuse protected app-owned VCOM credentials; no shared status files, external publisher, Obsidian folder or monitoring mount is required.
 - Preserve site-local hourly daylight checks, bounded meter/inverter acquisition, fresh positive-generation Online status, conservative Offline classification and explicit Unknown/Not monitored states. Keep confirmed Offline until valid positive evidence, including through night, errors and restarts; retain distinct check, evidence and attempt timestamps.
 - Persist native monitor state, discovery identities and deduplicated scheduling in the existing SQLite through five additive tables. Preserve the approved map/navigation, all configured sites and unrelated application data. Back up complete app data and the private VCOM key before upgrading; reconcile audited system mappings rather than guessing identities.
 - Keep the independent Hermes monitoring cronjob and its Telegram delivery running unchanged. This release does not configure, pause or retire that job.
+
+Published source `e134fdd211946976bf007b28335d854afcd216ca` as `v2026.11.29.1`. Merged-main CI `46269374250` and tag CI `46269979611` each passed 1,191/1,191 tests and actual native AMD64/ARM64 autonomous encrypted-credential acquisition, authoritative SQLite persistence, restart/recreation deduplication and production-timer recovery checks. Tag publication anonymously downloaded both exact architecture images; independent registry verification confirmed source/version labels and two-platform index `sha256:a3456fd72a5a053d6a1d46adf4f6cce4a1e9da96d1e0216b86e4b9ef3ec3e0b9`. All 442 source-archive files match the tagged commit; both public assets were downloaded and byte-verified. Earlier native implementation acceptance covered 1,188 tests; the added shared native-image harness raises the final release suite to 1,191. This documentation does not move the tag or replace images. Store publication, complete-data backup, exact credential/identity reconciliation and installed-app acceptance remain separate gates; no live activation is claimed. Native monitoring supersedes the previous release's external-feed setup below.
 
 ## 2026.11.28.2 — published November 28, 2026
 
