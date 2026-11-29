@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.11.29.1 — pending publication
+
+- Run VCOM status monitoring directly inside the self-hosted Sol Diagnostics server, independently of browser activity or Hermes. Reuse protected app-owned VCOM credentials; no shared status files, external publisher, Obsidian folder or monitoring mount is required.
+- Preserve site-local hourly daylight checks, bounded meter/inverter acquisition, fresh positive-generation Online status, conservative Offline classification and explicit Unknown/Not monitored states. Keep confirmed Offline until valid positive evidence, including through night, errors and restarts; retain distinct check, evidence and attempt timestamps.
+- Persist native monitor state, discovery identities and deduplicated scheduling in the existing SQLite through five additive tables. Preserve the approved map/navigation, all configured sites and unrelated application data. Back up complete app data and the private VCOM key before upgrading; reconcile audited system mappings rather than guessing identities.
+- Keep the independent Hermes monitoring cronjob and its Telegram delivery running unchanged. This release does not configure, pause or retire that job.
+
 ## 2026.11.28.2 — published November 28, 2026
 
 - Replace the simple site map with continuous globe-to-satellite navigation for all configured sites, dynamic country/subdivision filters, search, subdued site-name labels and a nonoverlapping map-control strip. Preserve the existing application navigation and theme.

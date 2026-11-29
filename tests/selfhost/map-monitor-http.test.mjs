@@ -7,7 +7,7 @@ import {LocalDatabase} from '../../selfhost/storage.mjs';
 
 // Run after the parent builds current production output. Uses the real selfhost
 // server, authentication wrapper and bundled route, only synthetic app data.
-test('built authenticated HTTP map monitor preserves timestamps, refreshes publications and never mutates source/configuration', {timeout: 90000}, async t => {
+test('built authenticated native map ignores legacy publications and never mutates source/configuration', {timeout: 90000}, async t => {
   const f = await monthlyFixture(t);
   t.after(async () => {await f.stop(); await rm(f.directory, {recursive: true, force: true});});
   const folder = join(f.directory, 'map-monitor');
@@ -32,14 +32,14 @@ test('built authenticated HTTP map monitor preserves timestamps, refreshes publi
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('cache-control'), 'private, no-store');
   const result = await response.json();
-  assert.equal(result.available, true);
-  assert.equal(result.error, null);
-  assert.equal(result.sourceUpdatedAt, attempt);
+  assert.equal(result.available, false);
+  assert.match(result.error, /VCOM credentials/);
+  assert.notEqual(result.sourceUpdatedAt, attempt);
   const byId = Object.fromEntries(result.sites.map(s => [s.siteId, s]));
-  assert.deepEqual([byId[f.siteId].status, byId[f.siteId].identity, byId[f.siteId].lastCheckAt, byId[f.siteId].evidenceAt, byId[f.siteId].lastAttemptAt], ['offline', 'verified_link', check, evidence, attempt]);
+  assert.deepEqual([byId[f.siteId].status, byId[f.siteId].identity, byId[f.siteId].lastCheckAt, byId[f.siteId].evidenceAt, byId[f.siteId].lastAttemptAt], ['unknown', 'unresolved', null, null, null]);
   assert.equal(byId['not-covered'].status, 'not_monitored');
   assert.equal(byId.unresolved.status, 'unknown');
-  assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_SECRET|credentials|private\/run|run_dir/);
+  assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC_SECRET|"credentials"\s*:|private\/run|run_dir/);
   assert.deepEqual(await readFile(file), bytes);
   assert.deepEqual(await readFile(links), linkBytes);
   assert.deepEqual(snapshot(), before);
@@ -52,14 +52,14 @@ test('built authenticated HTTP map monitor preserves timestamps, refreshes publi
   await writeFile(file + '.next', JSON.stringify(source));
   await rename(file + '.next', file);
   const changed = await f.request('/api/map-monitor');
-  assert.equal(changed.sites.find(s => s.siteId === f.siteId).status, 'online');
+  assert.equal(changed.sites.find(s => s.siteId === f.siteId).status, 'unknown');
   await f.stop();
   await f.start();
-  assert.deepEqual(await f.request('/api/map-monitor'), changed);
+  assert.deepEqual((await f.request('/api/map-monitor')).sites, changed.sites);
   await rm(file);
   const missing = await f.request('/api/map-monitor');
   assert.equal(missing.available, false);
-  assert.equal(missing.sourceUpdatedAt, null);
+  assert.notEqual(missing.sourceUpdatedAt, attempt);
   assert.equal(missing.sites.find(s => s.siteId === f.siteId).status, 'unknown');
   assert.equal(missing.sites.find(s => s.siteId === 'not-covered').status, 'not_monitored');
   assert.deepEqual(snapshot(), before);

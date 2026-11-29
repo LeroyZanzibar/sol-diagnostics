@@ -178,7 +178,35 @@ function wait(ms, signal) {
     signal?.addEventListener('abort', abort, { once: true });
   });
 }
-export function createVcomClient({ auth, fetchImpl = globalThis.fetch, clock = () => Date.now(), timeoutMs = 15_000, maxResponseBytes = LIMITS.responseBytes, minSpacingMs = 2000 } = {}) {
+export function createVcomClient(options = {}) {return createTransport(options, validateDescriptor);}
+
+/** Native monitor uses the same protected transport, with its OWN narrow power
+ * allowlist. This does not widen manual-import descriptors or alter their plans.
+ */
+export function createVcomMonitorClient(options = {}) {
+  const validate = descriptor => {
+    const {path, query} = descriptor;
+    const parts = path.split('/');
+    if (path === '/systems' && Object.keys(query).length === 0) return;
+    if (parts[1] !== 'systems') fail('Unsupported monitor endpoint.');
+    identifier(parts[2]);
+    if (parts.length === 3 && Object.keys(query).length === 0) return;
+    if (!['meters', 'inverters'].includes(parts[3])) fail('Unsupported monitor device.');
+    if (parts.length === 4 && Object.keys(query).length === 0) return;
+    if (parts.length !== 8 || parts[5] !== 'abbreviations' || parts[7] !== 'measurements' || parts[6] !== (parts[3] === 'meters' ? 'M_AC_P' : 'P_AC')) fail('Unsupported monitor measurement.');
+    let device; try {device = decodeURIComponent(parts[4]);} catch {fail('Invalid monitor device.');}
+    if (!device || device.length > 512 || encodeURIComponent(device) !== parts[4]) fail('Invalid monitor device.');
+    if (!exactKeys(query, ['from', 'to', 'resolution']) || query.resolution !== 'interval' || instant(query.to) - instant(query.from) !== 1800000) fail('Invalid monitor power window.');
+  };
+  const transport = createTransport(options, validate);
+  return Object.freeze({async get(path, query = {}, signal) {
+    const raw = await transport.get(sign({path, query}), {signal});
+    schema(own(raw.payload, 'data') && !raw.payload.error);
+    return raw.payload.data;
+  }});
+}
+
+function createTransport({ auth, fetchImpl = globalThis.fetch, clock = () => Date.now(), timeoutMs = 15_000, maxResponseBytes = LIMITS.responseBytes, minSpacingMs = 2000 } = {}, validate) {
   const headers = credentials(auth);
   if (typeof fetchImpl !== 'function' || typeof clock !== 'function' || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || !Number.isSafeInteger(maxResponseBytes) || maxResponseBytes <= 0 || maxResponseBytes > LIMITS.responseBytes || !Number.isSafeInteger(minSpacingMs) || minSpacingMs < 0) fail('Invalid VCOM transport limits.');
   let tail = Promise.resolve(), lastStart = -Infinity, blockedUntil = 0;
@@ -252,7 +280,7 @@ export function createVcomClient({ auth, fetchImpl = globalThis.fetch, clock = (
   return Object.freeze({ get(descriptor, { signal } = {}) {
     // Snapshot before queuing, so a caller cannot mutate a validated path later.
     let pinned;
-    try { validateDescriptor(descriptor); pinned = snapshot(descriptor); }
+    try { validate(descriptor); pinned = snapshot(descriptor); }
     catch (error) { return Promise.reject(error instanceof VcomError ? error : new VcomError('VCOM_VALIDATION', 'Invalid request descriptor.')); }
     const result = tail.then(() => execute(pinned, signal)); tail = result.catch(() => {}); return result;
   } });
