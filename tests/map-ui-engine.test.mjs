@@ -36,6 +36,18 @@ test('imagery errors remain explicit through idle; retry reloads same source and
  }finally{engine.destroy();}
 });
 
+test('state boundaries overlay imagery on the same globe, retry both sources, and pins align to viewport',async()=>{
+ const h=engineHarness(),engine=await h.start();try{
+ const style=h.maps[0].options.style;
+ assert.match(style.sources.boundaries.tiles[0],/Reference\/World_Boundaries_and_Places/);
+ assert.match(style.sources.boundaries.attribution,/Esri.*OpenStreetMap/);
+ assert.equal(style.layers[0].id,'satellite');assert.equal(style.layers[1].source,'boundaries');
+ engine.update([site('a')],{},null);
+ assert.equal(h.markers[0].options.pitchAlignment,'viewport');assert.equal(h.markers[0].options.rotationAlignment,'viewport');
+ engine.retry();assert.equal(h.calls.filter(c=>c[0]==='tiles').length,2);
+ }finally{engine.destroy();}
+});
+
 const label=marker=>marker.options.element.children.find(child=>child.className==='sol-map-pin-label');
 
 test('site labels belong to coordinate buttons, update names/status in place and leave the camera alone',async()=>{

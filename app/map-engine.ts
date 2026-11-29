@@ -2,12 +2,17 @@ import type { Map as LibreMap, Marker, RasterTileSource, StyleSpecification } fr
 import { coordinates, statusColors, statusFor, statusLabels, type MappableSite, type MonitorIndex } from './map-model';
 
 export const imageryTiles = ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'];
+// Esri's transparent reference service is designed for World Imagery. See docs/map-monitor.md.
+export const boundaryTiles = ['https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'];
 export const mapStyle: StyleSpecification = {
   version: 8,
   projection: { type: 'globe' },
   sources: { imagery: { type: 'raster', tiles: imageryTiles, tileSize: 256, maxzoom: 19,
-    attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community' } },
-  layers: [{ id: 'satellite', type: 'raster', source: 'imagery', paint: { 'raster-saturation': -0.22, 'raster-brightness-max': 0.85 } }],
+    attribution: 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community' },
+    boundaries: { type: 'raster', tiles: boundaryTiles, tileSize: 256, maxzoom: 23,
+      attribution: 'Boundaries &amp; places: Esri, HERE, Garmin, &copy; OpenStreetMap contributors, and the GIS user community' } },
+  layers: [{ id: 'satellite', type: 'raster', source: 'imagery', paint: { 'raster-saturation': -0.22, 'raster-brightness-max': 0.85 } },
+    { id: 'state-boundaries-and-places', type: 'raster', source: 'boundaries', paint: { 'raster-fade-duration': 0 } }],
   sky: { 'sky-color': '#07131a', 'horizon-color': '#8daebc', 'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.85, 5, 0.7, 7, 0] },
 };
 export type MapEngine = {
@@ -79,7 +84,7 @@ export async function createMapEngine(container: HTMLDivElement, onSelect: (id: 
           const button = document.createElement('button'); button.type = 'button'; button.className = 'sol-map-pin';
           const label = document.createElement('span'); label.className = 'sol-map-pin-label'; label.setAttribute('aria-hidden','true');
           button.appendChild(label);
-          const marker = new libre.Marker({ element: button, anchor: 'center' }).setLngLat(point).addTo(map);
+          const marker = new libre.Marker({ element: button, anchor: 'center', pitchAlignment: 'viewport', rotationAlignment: 'viewport' }).setLngLat(point).addTo(map);
           const created: Pin = { marker, button, label, selected: false, hovered: false, focused: false, cleanup: () => {} };
           const handlers: [string, EventListener][] = [
             ['click', event => { event.stopPropagation(); onSelect(site.id); }],
@@ -109,8 +114,9 @@ export async function createMapEngine(container: HTMLDivElement, onSelect: (id: 
     retry() {
       failed = false; onState('loading'); clearTimeout(deadline);
       deadline = setTimeout(() => { if (!destroyed) { failed = true; onState('tiles-error'); } }, 20_000);
-      const source = map.getSource('imagery') as RasterTileSource | undefined;
-      if (source) source.setTiles([...imageryTiles]);
+      const imagery = map.getSource('imagery') as RasterTileSource | undefined;
+      const boundaries = map.getSource('boundaries') as RasterTileSource | undefined;
+      if (imagery && boundaries) { imagery.setTiles([...imageryTiles]); boundaries.setTiles([...boundaryTiles]); }
       else map.setStyle(mapStyle);
       map.triggerRepaint();
     },

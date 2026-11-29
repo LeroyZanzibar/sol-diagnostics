@@ -31,7 +31,7 @@ test('rendered map uses all configured sites, honest coordinates, global counts,
  field(h.tree,'Region').props.onChange(event('JP'));h.render();await h.flush();
  assert.equal(nodes(h.tree).filter(n=>n.props?.['data-site-id']).length,1);
  assert.match(html(h.tree),/3<\/strong><span>sites across all regions/);
- assert.match(html(panel(h,'sol-map-site-panel')),/Site c/);
+ assert.match(html(panel(h,'sol-map-site-panel')),/No site selected/);
  assert.equal(h.engineCalls.filter(c=>c[0]==='create').length,1);
  assert.equal(requestCount(h,'/api/map-monitor'),1);
  }finally{h.dispose();}
@@ -40,7 +40,7 @@ test('rendered map uses all configured sites, honest coordinates, global counts,
 test('independent panel handlers, Escape and inert state preserve exact camera calls and filters',async()=>{
  const h=harness();try{h.render({sites:[site('a'),site('b')]});await h.flush();
  field(h.tree,'Search sites').props.onChange(event('Site'));h.render();await h.flush();
- click(h,'Offline');await h.flush();
+ click(h,'Offline');await h.flush();h.pin('b');h.render();await h.flush();
  const cameraBefore=JSON.stringify(h.engineCalls.filter(c=>['fit','locate','orbit','create'].includes(c[0])).map(c=>[c[0],c[0]==='create'?null:c[1]]));
  click(h,'Collapse selected site');await h.flush();assert.equal(panel(h,'sol-map-site-panel').props.hidden,true);assert.equal(panel(h,'sol-map-site-panel').props.inert,true);assert.equal(panel(h,'sol-map-model-panel').props.hidden,false);
  assert.equal(h.document.activeElement.props['aria-controls'],'sol-map-site-panel');
@@ -68,7 +68,7 @@ test('phone starts collapsed; selection and no-result changes never reopen panel
 test('explicit refresh retains actual check time; no polling; source failure preserves known online status',async()=>{
  let fail=false;const check='2026-11-27T17:00:00Z';
  const h=harness({fetch:async url=>url.startsWith('/api/equipment')?Response.json({equipment:equipment(),verified:true}):fail?Response.json({available:false,error:'Source not reachable',sourceUpdatedAt:null,sites:[{...monitorRecord('a','unknown'),lastCheckAt:null}]}):Response.json({available:true,error:null,sourceUpdatedAt:check,sites:[monitorRecord('a')]})});
- try{h.render({sites:[site('a')]});await h.flush();
+ try{h.render({sites:[site('a')]});await h.flush();h.pin('a');h.render();await h.flush();
  const timestamp=nodes(panel(h,'sol-map-site-panel')).find(n=>n.type==='time');assert.equal(timestamp.props.dateTime,check);
  assert.equal(h.timers.size,0);assert.equal(requestCount(h,'/api/map-monitor'),1);
  fail=true;click(h,'Refresh');await h.flush();
@@ -82,6 +82,7 @@ test('race-safe model loading aborts old site request and does not display late 
  const pending=new Map();
  const h=harness({fetch:async(url,options)=>url.startsWith('/api/equipment')?new Promise(resolve=>pending.set(new URL(url,'http://local').searchParams.get('siteId'),{resolve,options})):Response.json({available:true,sourceUpdatedAt:null,error:null,sites:[]})});
  try{h.render({sites:[site('a'),site('b')]});await h.flush();
+ assert.equal(pending.size,0);h.pin('a');h.render();await h.flush();
  assert.ok(pending.has('a'));siteButton(h,'b').props.onClick();h.render();await h.flush();
  assert.equal(pending.get('a').options.signal.aborted,true);
  pending.get('b').resolve(Response.json({equipment:equipment('b'),verified:true}));await h.flush();
@@ -95,7 +96,7 @@ test('monitor timeout aborts after 15 seconds; map failure retains useful list a
  let signal;const h=harness({mapFails:true,fetch:async(url,options)=>url.startsWith('/api/map-monitor')?new Promise((resolve,reject)=>{signal=options.signal;signal.addEventListener('abort',()=>reject(new Error('Aborted')));}):Response.json({equipment:[],verified:false})});
  try{h.render({sites:[site('a')]});await h.flush();assert.ok(siteButton(h,'a'));assert.match(html(h.tree),/WebGL/);
  const timeout=[...h.timers.values()].find(t=>t.ms===15000);assert.ok(timeout);timeout.fn();await h.flush();
- assert.equal(signal.aborted,true);assert.match(html(h.tree),/request timed out/);assert.match(html(panel(h,'sol-map-site-panel')),/Unknown/);
+ assert.equal(signal.aborted,true);assert.match(html(h.tree),/request timed out/);assert.match(html(panel(h,'sol-map-site-panel')),/No site selected/);
  click(h,'Retry map');await h.flush();assert.equal(h.engineCalls.filter(c=>c[0]==='create').length,2);
  }finally{h.dispose();}
 });

@@ -14,7 +14,7 @@ export default function SiteMap({ sites }: { sites: MappableSite[] }) {
   const [query, setQuery] = useState('');
   const [region, setRegion] = useState('all');
   const [status, setStatus] = useState<MapStatus | 'all'>('all');
-  const [selectedId, setSelectedId] = useState<string | null>(sites[0]?.id ?? null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [modelRefresh, setModelRefresh] = useState(0);
   const [siteOpen, setSiteOpen] = useState(false);
@@ -31,7 +31,7 @@ export default function SiteMap({ sites }: { sites: MappableSite[] }) {
   const regions = useMemo(() => regionChoices(sites), [sites]);
   const activeRegion = regions.some(choice => choice.key === region) ? region : 'all';
   const visible = useMemo(() => filterSites(sites,monitor.records,query,activeRegion,status), [sites,monitor.records,query,activeRegion,status]);
-  const selected = visible.find(site => site.id === selectedId) ?? visible[0] ?? null;
+  const selected = visible.find(site => site.id === selectedId) ?? null;
   const saved = useMapEquipment(selected?.id ?? null,refresh + modelRefresh);
   const model = useMemo(() => saved && !saved.loading && !saved.error ? equipmentModel(saved.equipment,saved.siteId) : null, [saved]);
   const counts = useMemo(() => statusCounts(sites,monitor.records), [sites,monitor.records]);
@@ -73,7 +73,7 @@ export default function SiteMap({ sites }: { sites: MappableSite[] }) {
   const unavailableCapacity = saved?.loading || (selected && !saved) ? 'Loading…' : 'Unavailable';
   return <section className="sol-map-view" aria-labelledby="sol-map-title">
     <header className="sol-map-header">
-      <div><h1 id="sol-map-title">Portfolio map</h1><p>Saved generation status and electrical models across your sites.</p></div>
+      <div><h1 id="sol-map-title">ROC</h1><p>Saved generation status and electrical models across your sites.</p></div>
       <button type="button" className="sol-map-refresh" disabled={monitor.loading} onClick={() => setRefresh(value => value + 1)}>{monitor.loading ? 'Refreshing…' : 'Refresh'}</button>
     </header>
     <div className="sol-map-stage">

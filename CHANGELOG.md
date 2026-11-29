@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.11.29.2 — pending publication
+
+- Keep site status bubbles circular across desktop and mobile layouts while retaining accessible hit targets and status colors.
+- Show administrative state/province boundaries over satellite imagery.
+- Start the portfolio view with no site selected; load site details only after an explicit selection.
+- Rename the visible Map navigation and page heading to ROC, retaining stored view identifiers and API paths.
+- Leave native monitoring, existing application data and the independent Telegram cronjob unchanged.
+
 ## 2026.11.29.1 — published November 29, 2026
 
 - Run VCOM status monitoring directly inside the self-hosted Sol Diagnostics server, independently of browser activity or Hermes. Reuse protected app-owned VCOM credentials; no shared status files, external publisher, Obsidian folder or monitoring mount is required.

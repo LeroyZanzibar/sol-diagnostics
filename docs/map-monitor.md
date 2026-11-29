@@ -53,6 +53,22 @@ An existing separately audited relationship that does not meet these strict auto
 
 `selfhost/map-monitor.mjs` retains the legacy read-only file adapter for explicit library consumers/tests. The production server never instantiates it: `SOL_MAP_MONITOR_FILE` and `SOL_MAP_SITE_LINKS_FILE` cannot override native status, even when set. Legacy files may remain on disk but are neither read nor created by the native monitor.
 
+## ROC map interaction and cartographic reference
+
+The visible navigation/page name is **ROC**; the internal `map` view key and API paths are unchanged. ROC opens with no selected site, no selected list row/marker, and no equipment request. Select a marker or list row (mouse/touch or keyboard) to inspect its saved details. Filtering the selected site out clears selection without choosing a replacement; clearing the filter does not restore it. Site and Array model panels remain independent and never reconstruct the map or alter its camera.
+
+Markers keep a centered 44 × 44 px transparent button at the exact saved geographic coordinate. A separate `::after` circle paints the status (16 × 16 px, 21 × 21 px selected), including hover/focus. This prevents the application shell's wide coarse-pointer `min-height:44px` rule from stretching a 16 px-wide painted button into an oval. Explicit viewport pitch/rotation alignment preserves the intended screen-space shape; MapLibre's existing automatic alignment already defaults to viewport and was **not** the measured cause.
+
+The satellite/globe canvas overlays Esri's transparent **World Boundaries and Places** reference tiles above World Imagery. This supplies real first-order state/province boundaries and place labels, including state lines at US portfolio scale; no coordinates are synthesized and no data is vendored. Both services remain on the same continuous MapLibre globe/satellite map. Retry reloads both sources without resetting the camera.
+
+Primary references (checked November 29, 2026):
+- Service metadata: `https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer?f=pjson`
+- Tile template: `https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}`
+- Esri description/coverage: `https://doc.arcgis.com/en/data-appliance/6.4/maps/world-boundaries-places.htm` (first-order state/province boundaries; designed for dark World Imagery).
+- Marker alignment: `https://maplibre.org/maplibre-gl-js/docs/API/type-aliases/MarkerOptions/`
+
+The live service identifies 256 px PNG32 tiles in Web Mercator, cached levels 0–23. Attribution stays visible in the map's attribution control: **Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community**, alongside the existing imagery attribution. The public tile endpoint requires no key/subscription in the verified requests; it is still an external Esri-hosted service, subject to its availability, coverage and terms, not a locally guaranteed/offline basemap. Reference labels/detail vary by zoom. The map/list still reports load failures and offers retry; boundary/reference requests do not acquire monitor data.
+
 ## Verification
 
 Use Node 24; build this working copy before HTTP/full-suite tests:
