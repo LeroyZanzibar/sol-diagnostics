@@ -6,7 +6,7 @@ export const MAX_MONITOR_BYTES = 2 * 1024 * 1024;
 const MAX_LINK_BYTES = 1024 * 1024;
 const MAX_SITES = 10000;
 const statuses = new Set(['online', 'offline', 'unknown', 'not_monitored']);
-const attempts = new Set(['online', 'offline', 'unknown', 'not_monitored', 'skipped_night', 'skipped', 'error']);
+const attempts = new Set(['online', 'offline', 'unknown', 'not_monitored', 'skipped_night', 'skipped_unknown_daylight_metadata', 'skipped', 'error']);
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isKey = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
 const isId = value => typeof value === 'string' && value.length > 0 && value.length <= 512;

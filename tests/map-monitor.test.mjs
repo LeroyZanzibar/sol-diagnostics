@@ -55,6 +55,39 @@ test('online legacy positives retain source evidence; unknown/skipped attempts n
   assert.equal(result.sites[0].lastCheckAt, check);
 });
 
+test('skipped_unknown_daylight_metadata preserves effective status and all original timestamps without inventing a check', async t => {
+  for (const effective_status of ['offline', 'online', 'unknown']) {
+    for (const unchecked of [false, true]) {
+      const row = record({effective_status, latest_attempt_status: 'skipped_unknown_daylight_metadata',
+        last_check_at: unchecked ? null : '2026-11-28T17:00:14.742090-05:00',
+        status_evidence_at: unchecked ? null : '2026-11-28T16:55:00.123456789-05:00'});
+      const f = await fixture(t, {monitor: source({AAAAA: row})});
+      const before = await readFile(f.file);
+      const result = await f.service.read();
+      assert.equal(result.available, true);
+      assert.equal(result.error, null);
+      assert.equal(result.sourceUpdatedAt, attempt);
+      const actual = result.sites[0];
+      assert.deepEqual([actual.status, actual.coverage, actual.lastCheckAt, actual.evidenceAt, actual.lastAttemptAt, actual.lastAttemptStatus],
+        [row.effective_status, row.coverage, row.last_check_at, row.status_evidence_at, row.latest_attempt_at, row.latest_attempt_status]);
+      assert.deepEqual(await readFile(f.file), before);
+    }
+  }
+});
+
+test('unknown daylight skip is an exact attempt enum, not an open skipped prefix or effective status', async t => {
+  for (const latest_attempt_status of ['skipped_unknown_daylight_metadata_typo', 'skipped_unknown_daylight', 'SKIPPED_UNKNOWN_DAYLIGHT_METADATA', 'skipped_unknown_daylight_metadata ', 'skipped_anything']) {
+    const f = await fixture(t, {monitor: source({AAAAA: record({latest_attempt_status})})});
+    const result = await f.service.read();
+    assert.equal(result.available, false);
+    assert.equal(result.sites[0].status, 'unknown');
+    assert.equal(result.sites[0].lastCheckAt, null);
+    assert.equal(result.sites[0].lastAttemptStatus, null);
+  }
+  const f = await fixture(t, {monitor: source({AAAAA: record({effective_status: 'skipped_unknown_daylight_metadata'})})});
+  assert.equal((await f.service.read()).available, false);
+});
+
 test('all configured sites appear; geographic exclusions gray, unresolved eligible identity unknown, never name-joined', async t => {
   const sites = [site('a'), site('b', {country: 'BF'}), site('c', {name: 'Newark Solar'}), site('d', {name: 'McDowell Project'}), site('e', {country: ''})];
   const f = await fixture(t, {sites, saved: [], monitor: source({AAAAA: record({name: sites[0].name})})});
