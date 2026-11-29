@@ -1431,7 +1431,7 @@ export default function Home() {
   return (
     <main data-theme={activeTheme} className={`app-shell ${sidebarCollapsed ? "sidebar-is-collapsed" : ""}`}>
       <header className="mobile-header" inert={isMobile && mobileMenuOpen}>
-        <div><strong>Sol Diagnostics</strong><span>{({ map: "Map", issues: "Findings", summaries: "Summaries", timeline: "Timeline", charts: "Charts", uploads: "Performance data", "maintenance-uploads":"Maintenance data", "manage-analyses":"Manage Analyses", settings: "Site settings", array: "Array model", user: "User settings", "issue-visibility":"Issue visibility" })[view]}</span></div>
+        <div><strong>Sol Diagnostics</strong><span>{({ map: "ROC", issues: "Findings", summaries: "Summaries", timeline: "Timeline", charts: "Charts", uploads: "Performance data", "maintenance-uploads":"Maintenance data", "manage-analyses":"Manage Analyses", settings: "Site settings", array: "Array model", user: "User settings", "issue-visibility":"Issue visibility" })[view]}</span></div>
         <button ref={menuButtonRef} className="mobile-menu-button" aria-label="Open navigation menu" aria-controls="site-navigation" aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen(true)}><span aria-hidden="true">☰</span> Menu</button>
       </header>
       {isMobile && mobileMenuOpen && <div className="mobile-nav-backdrop" aria-hidden="true" onClick={() => setMobileMenuOpen(false)} />}
@@ -1461,7 +1461,7 @@ export default function Home() {
             className={`nav-item ${view === "map" ? "active" : ""}`}
             onClick={() => goTo("map")}
           >
-            <span>01</span> Map
+            <span>01</span> ROC
           </button>
           <div
             className={`nav-group ${view === "issues" || view === "timeline" || view === "summaries" ? "active" : ""}`}
