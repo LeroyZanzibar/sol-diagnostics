@@ -12,6 +12,7 @@ import "./issue-visibility.css";
 import "./jade-theme.css";
 import "./maintenance.css";
 import "./findings.css";
+import "./map-ui.css";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
