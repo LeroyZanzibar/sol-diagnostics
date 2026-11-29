@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026.11.28.2 — pending publication
+
+- Replace the simple site map with continuous globe-to-satellite navigation for all configured sites, dynamic country/subdivision filters, search, subdued site-name labels and a nonoverlapping map-control strip. Preserve the existing application navigation and theme.
+- Overlay independent selected-site and saved electrical-model panels without changing the map camera. Show saved installed inverter AC, module DC and DC/AC ratio; retain actual model relationships without inventing physical placement.
+- Read external monitoring through an authenticated, bounded, read-only adapter. Distinguish Online (observed generation), Offline, Unknown and Not monitored; preserve actual check/evidence/attempt times and upstream sticky Offline status. Only exact saved or audited site identities are accepted.
+- Monitoring transport is configured separately as a read-only export-directory mount. The app performs no provider acquisition or automatic polling; explicit Refresh rereads the current export. No schema migration, dependency change or rewrite of saved data is introduced.
+
 ## 2026.11.28.1 — published November 28, 2026
 
 - Add manual findings directly from Findings with a short site-bound form for underperformance, outages and data issues. Save independently of analysis runs, default to Confirmed, and support editing/dismissal. Blank estimated loss is Unknown; explicit zero is accepted.
