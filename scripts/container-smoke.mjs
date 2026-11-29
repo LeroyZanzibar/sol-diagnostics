@@ -12,6 +12,7 @@ import {runMonthlyPersistenceSmoke, verifyMonthlyPersistence} from './monthly-pe
 import {lossStorageProgram, runMonthlyLossPersistenceSmoke, verifyMonthlyLossPersistence} from './monthly-loss-persistence-smoke.mjs';
 import {runChartViewsPersistenceSmoke, verifyChartViewsPersistence} from './chart-views-persistence-smoke.mjs';
 import {manualFindingsStorageProgram, runManualFindingsPersistenceSmoke, verifyManualFindingsPersistence} from './manual-findings-persistence-smoke.mjs';
+import {runNativeVcomContainerSmoke} from './native-vcom-container-smoke.mjs';
 
 const image = process.argv[2];
 assert.ok(image, 'Usage: node scripts/container-smoke.mjs IMAGE');
@@ -167,6 +168,7 @@ try {
     if (i === 89) throw Error('Image HEALTHCHECK did not become healthy');
     await delay(1000);
   }
+  await runNativeVcomContainerSmoke(image);
   console.log('PASS: non-root/read-only startup, healthcheck, HTTP auth, CSRF rejection, SQLite, uploaded bytes, canonical readings/receipts, monthly data, saved chart views and manual findings/comments/receipts survive restart and recreation.');
 } catch (error) {
   console.error('Container smoke failure:', error);
