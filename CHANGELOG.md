@@ -1,11 +1,13 @@
 # Changelog
 
-## 2026.11.28.2 — pending publication
+## 2026.11.28.2 — published November 28, 2026
 
 - Replace the simple site map with continuous globe-to-satellite navigation for all configured sites, dynamic country/subdivision filters, search, subdued site-name labels and a nonoverlapping map-control strip. Preserve the existing application navigation and theme.
 - Overlay independent selected-site and saved electrical-model panels without changing the map camera. Show saved installed inverter AC, module DC and DC/AC ratio; retain actual model relationships without inventing physical placement.
 - Read external monitoring through an authenticated, bounded, read-only adapter. Distinguish Online (observed generation), Offline, Unknown and Not monitored; preserve actual check/evidence/attempt times and upstream sticky Offline status. Only exact saved or audited site identities are accepted.
 - Monitoring transport is configured separately as a read-only export-directory mount. The app performs no provider acquisition or automatic polling; explicit Refresh rereads the current export. No schema migration, dependency change or rewrite of saved data is introduced.
+
+Published source `577249381e01e0aae3227765c9e119435a563491` as `v2026.11.28.2`. Merged-main CI `46224609489` and tag CI `46225082352` each passed 1,173/1,173 tests plus native AMD64/ARM64 hardened persistence checks. Tag publication anonymously downloaded both exact architecture image digests; independent registry readback verified source/version labels and the two-platform index `sha256:8afc2406b109627f19fb3995caccc273d93026bd71a746360b1afa48e7fe6f7c`. All 428 source-archive files match the tagged commit and both public assets were downloaded and byte-verified. Earlier feature acceptance covered 1,171 tests; the final producer/reader daylight-skip correction raises the verified release total to 1,173. This documentation does not move the tag or replace images. Store publication, backed-up installation and eligible read-only monitoring transport remain separate stages; no live activation is claimed.
 
 ## 2026.11.28.1 — published November 28, 2026
 
