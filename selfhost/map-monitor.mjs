@@ -72,7 +72,7 @@ function validateSource(value) {
   return {sites, sourceUpdatedAt: value.last_attempt_at ?? value.as_of};
 }
 
-function coordinate(value, limit) {
+export function coordinate(value, limit) {
   if (typeof value !== 'number' && typeof value !== 'string') return null;
   const text = String(value);
   if (text.length > 128) return null;
@@ -91,7 +91,7 @@ function coordinate(value, limit) {
   return `${match[1]}${digits}e${exponent}`;
 }
 
-function resolveIdentities(sites, saved, sidecar) {
+export function resolveIdentities(sites, saved, sidecar) {
   const configured = new Map(sites.map(site => [site.id, site]));
   const explicit = new Map(), owners = new Map(), blocked = new Set();
   let error = null;
