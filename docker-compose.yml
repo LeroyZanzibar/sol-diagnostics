@@ -1,7 +1,7 @@
 name: sol-diagnostics
 services:
   app:
-    image: sol-diagnostics:2026.11.29.2
+    image: sol-diagnostics:2026.11.30.1
     build: .
     init: true
     restart: unless-stopped
