@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.11.30.1 — pending publication
+
+- Automatically refresh saved ROC monitoring statuses every 15 minutes while the page is visible and promptly when returning to it, without reloading the page or triggering extra VCOM acquisition.
+- Preserve the map, camera, filters, panels and selected site during status updates. Keep manual Refresh, bounded requests and retained evidence during temporary errors.
+- Leave native monitoring schedules, chart refresh behavior and independent Telegram monitoring unchanged.
+- Support multiple revenue-meter branches in one Array Model, with separate stored export and import readings. Use only export for Findings and loss estimates, compare it with one site-wide Expected Production series, and label incomplete coverage instead of counting unavailable export as loss.
+- Preserve existing single-meter calculations, stored readings and saved analyses. Verify historical branch attribution and block stale VCOM mappings rather than reassigning export to the wrong physical meter.
+
 ## 2026.11.29.2 — published November 29, 2026
 
 Published source `f2e8118bdb9a6a57f86d1bb0362892aca4cf5b21` as `v2026.11.29.2`. Merged-main CI `46282760910` and tag CI `46283509148` passed; tag CI verified 1,196/1,196 tests, native AMD64/ARM64 startup and persistence smoke, and complete anonymous downloads of both released images. Independent registry checks verified source/version labels and two-platform index `sha256:94948cf9e4509e8c4bf76be40b69b0ffa77520296a9aeee51992507a48b77647`. All 443 source-archive files match the tagged source; both public release assets were downloaded and byte-verified. This documentation does not move the tag or replace images. Store publication and backed-up installed-app acceptance remain separate stages; no device update is claimed here.

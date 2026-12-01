@@ -20,7 +20,25 @@ export type Validation = BaseValidation & {
 
 export function normalized(value:string){ return value.toLowerCase().replace(/[^a-z0-9]+/g,""); }
 export function signalColumnsFor(headers:string[],mapping:Mapping){ const reserved=new Set(Object.values(mapping).filter(Boolean)); return headers.filter(header=>!reserved.has(header)); }
-export function suggestedMeasurement(header:string){ const value=header.toLowerCase(); if(/snow/.test(value)) return "Snow code"; if(/poa|irradi/.test(value)) return "POA irradiance"; if(/\bghi\b/.test(value)) return "GHI irradiance"; if(/module.*temp|tmod|backsheet/.test(value)) return "Module temperature"; if(/ambient.*temp|tamb/.test(value)) return "Ambient temperature"; if(/wind/.test(value)) return "Wind speed"; if(/avail/.test(value)) return "Availability"; if(/status|alarm/.test(value)) return "Status"; if(/cumulative|totaliz|energy.?register|register.*energy/.test(value)) return "Cumulative energy"; if(/energy|kwh|mwh/.test(value)) return "Energy"; if(/dc.*power|power.*dc/.test(value)) return "DC power"; if(/power|kw|mw/.test(value)) return "Active power"; return "Other"; }
+/** Never infer direction from sign or ambiguous utility terms such as delivered/received. */
+export function meterEnergyDirection(label: string): "export" | "import" | "ambiguous" | undefined {
+  const value = label.toLowerCase().replace(/[_\s]+/g, " ");
+  const energy = /\b(?:energy|[km]?wh)\b/.test(value);
+  const expCode = /\bm e int exp\b/.test(value), impCode = /\bm e int imp\b/.test(value);
+  const exported = expCode || /\bexport(?:ed)?\b/.test(value), imported = impCode || /\bimport(?:ed)?\b/.test(value);
+  if (exported && imported || (energy || exported || imported) && /\b(?:net|combined|bidirectional|bi-directional)\b/.test(value)) return "ambiguous";
+  if (!energy && !expCode && !impCode && !/^\s*(?:export(?:ed)?|import(?:ed)?)\s*$/.test(value)) return undefined;
+  return exported ? "export" : imported ? "import" : undefined;
+}
+/** Recognize an explicit aggregate source label, not a meter's configured name. */
+export function siteAggregateEnergyLabel(label: string): boolean {
+  // Ignore measurement words so “site export total” and “site total export”
+  // mean the same thing. Keep identifiers and words like “meter” significant.
+  const scope = label.toLowerCase().split(/[^a-z0-9]+/).filter(word =>
+    word && !/^(?:export(?:ed)?|energy|production|generation|[km]?wh)$/.test(word)).join(" ");
+  return /\b(?:site|plant|fleet) (?:total|aggregate|combined|wide)\b|\b(?:total|aggregate|combined|whole|entire|all) (?:site|plant|fleet)\b/.test(scope);
+}
+export function suggestedMeasurement(header:string){ const value=header.toLowerCase(); if(/snow/.test(value)) return "Snow code"; if(/poa|irradi/.test(value)) return "POA irradiance"; if(/\bghi\b/.test(value)) return "GHI irradiance"; if(/module.*temp|tmod|backsheet/.test(value)) return "Module temperature"; if(/ambient.*temp|tamb/.test(value)) return "Ambient temperature"; if(/wind/.test(value)) return "Wind speed"; if(/avail/.test(value)) return "Availability"; if(/status|alarm/.test(value)) return "Status"; if(/cumulative|totaliz|energy.?register|register.*energy/.test(value)) return "Cumulative energy"; const direction=meterEnergyDirection(header); if(direction) return direction==="import"?"Imported energy":direction==="export"?"Exported energy":"Other"; if(/energy|kwh|mwh/.test(value)) return "Energy"; if(/dc.*power|power.*dc/.test(value)) return "DC power"; if(/power|kw|mw/.test(value)) return "Active power"; return "Other"; }
 function gridExportCapacityKw(equipment:EquipmentAsset[]) {
   return arrayCapacityModel(equipment).gridExportKw ?? 0;
 }
@@ -57,12 +75,12 @@ function timestampProfile(headers: string[], rows: string[][], mapping: Mapping,
   const timestampIndex = headers.indexOf(mapping.timestamp);
   const parsed = new Float64Array(rows.length);
   const unique = new Set<number>();
-  const cadenceTimes = new Set<number>();
+  const cadenceTimes = new Set<number>(), importTimes = new Set<number>();
   const expectedIndex = headers.indexOf(mapping.expectedProduction);
   const valueIndex = headers.indexOf(mapping.value), measurementIndex = headers.indexOf(mapping.measurement);
   const cadenceSignals = signals.filter(signal => signal.equipmentId).map(signal => ({ index: headers.indexOf(signal.column), measurement: signal.measurement }));
   const numeric = (value: string) => Boolean(value?.trim()) && Number.isFinite(Number(value.replace(/,/g, "")));
-  const intervalMeasurement = (measurement: string) => measurement === "Energy" || measurement === "Active power" || measurement === "Expected Production" || /irradiance/i.test(measurement);
+  const intervalMeasurement = (measurement: string) => ["Energy", "Exported energy", "Active power", "Expected Production"].includes(measurement) || /irradiance/i.test(measurement);
   const categoricalMeasurement = (measurement: string) => ["Snow code", "Status", "Other", "Availability"].includes(measurement);
   let ambiguous = 0, nonexistent = 0;
   rows.forEach((row, index) => {
@@ -75,30 +93,38 @@ function timestampProfile(headers: string[], rows: string[][], mapping: Mapping,
       unique.add(value);
       let intervalReading = expectedIndex >= 0 && numeric(row[expectedIndex] || "");
       let categoricalReading = false;
+      let importReading = false;
       const inspect = (measurement: string, raw: string) => {
+        if (measurement === "Imported energy" && numeric(raw)) importReading = true;
         if (intervalMeasurement(measurement) && numeric(raw)) intervalReading = true;
         if (categoricalMeasurement(measurement) && raw.trim()) categoricalReading = true;
       };
       if (valueIndex >= 0 && measurementIndex >= 0) inspect(suggestedMeasurement(row[measurementIndex] || ""), row[valueIndex] || "");
       cadenceSignals.forEach(signal => inspect(signal.measurement, row[signal.index] || ""));
-      // Event/status observations need not share the interval-meter cadence.
-      // Keep all-blank rows because they can represent missing interval telemetry.
-      if (!categoricalReading || intervalReading) cadenceTimes.add(value);
+      // Keep all-blank rows as missing intervals, but not rows that contain
+      // only event or import values. Validate import offsets after inference.
+      if (importReading) importTimes.add(value);
+      if ((!categoricalReading && !importReading) || intervalReading) cadenceTimes.add(value);
     }
   });
   const sorted = [...unique].sort((a, b) => a - b);
-  const cadenceSorted = [...cadenceTimes].sort((a, b) => a - b);
+  const cadenceSorted = [...(cadenceTimes.size ? cadenceTimes : importTimes)].sort((a, b) => a - b);
   const gaps = cadenceSorted.slice(1).map((value, index) => value - cadenceSorted[index]);
   const frequencies = new Map<number, number>();
   gaps.forEach(gap => { frequencies.set(gap, (frequencies.get(gap) || 0) + 1); });
   const cadenceMs = Number.isFinite(knownIntervalMinutes) && knownIntervalMinutes! > 0 ? knownIntervalMinutes! * 60000 : [...frequencies.entries()].sort((a,b) => b[1]-a[1] || a[0]-b[0])[0]?.[0] || 0;
-  const inconsistent = gaps.filter(gap => gap < cadenceMs - 1 || Math.abs(gap - Math.round(gap / cadenceMs) * cadenceMs) > 1).length;
-  const consistent = gaps.length - inconsistent;
+  const intervalInconsistent = gaps.filter(gap => gap < cadenceMs - 1 || Math.abs(gap - Math.round(gap / cadenceMs) * cadenceMs) > 1).length;
+  let inconsistent = intervalInconsistent;
+  if (cadenceMs && cadenceTimes.size) for (const time of importTimes) {
+    const offset = time - cadenceSorted[0];
+    if (Math.abs(offset - Math.round(offset / cadenceMs) * cadenceMs) > 1) inconsistent++;
+  }
+  const consistent = gaps.length - intervalInconsistent;
   const consistency = gaps.length ? consistent / gaps.length : 0;
   gaps.sort((a, b) => a - b);
   const profile = { column: mapping.timestamp, timezone, cadenceKey, parsed, sorted, ambiguous, nonexistent, inconsistent,
     medianGap: gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0,
-    interval: { minutes: cadenceMs / 60000, reliable: cadenceMs > 0 && inconsistent === 0, gapCount: gaps.length, consistency } };
+    interval: { minutes: cadenceMs / 60000, reliable: cadenceMs > 0 && intervalInconsistent === 0, gapCount: gaps.length, consistency } };
   timestampProfiles.set(rows, profile);
   return profile;
 }
@@ -118,7 +144,7 @@ export function capacityValidation(headers:string[],rows:string[][],mapping:Mapp
       if(index<0)return;
       rows.forEach(row=>{const value=powerToKw(row[index]||"",unitIndex>=0?row[unitIndex]||"":"",signal.column);if(value!==null)activePowerReadings.push(value)});
     });
-    signalMappings.filter(item=>item.equipmentId===meter.id&&item.measurement==="Energy").forEach(signal=>{
+    signalMappings.filter(item=>item.equipmentId===meter.id&&["Energy","Exported energy"].includes(item.measurement)&&!["import","ambiguous"].includes(meterEnergyDirection(item.column) || "")).forEach(signal=>{
       const index=headers.indexOf(signal.column);
       if(index<0)return;
       rows.forEach(row=>{const value=energyToKwh(row[index]||"",unitIndex>=0?row[unitIndex]||"":"",signal.column);if(value!==null)intervalEnergyReadingsKwh.push(value)});
@@ -132,7 +158,7 @@ export function capacityValidation(headers:string[],rows:string[][],mapping:Mapp
         if(measurement==="Active power"){
           const value=powerToKw(row[valueIndex]||"",unitIndex>=0?row[unitIndex]||"":"",row[measurementIndex]||"");if(value!==null)activePowerReadings.push(value);
         }
-        if(measurement==="Energy"){
+        if(measurement==="Energy"||measurement==="Exported energy"){
           const value=energyToKwh(row[valueIndex]||"",unitIndex>=0?row[unitIndex]||"":"",`${row[measurementIndex]||""} ${unitIndex>=0?row[unitIndex]||"":""}`);if(value!==null)intervalEnergyReadingsKwh.push(value);
         }
       });
@@ -155,20 +181,21 @@ export function capacityValidation(headers:string[],rows:string[][],mapping:Mapp
 }
 export function suggestSignal(column:string,equipment:EquipmentAsset[]):SignalMapping {
   const header=normalized(column); const tokens=column.toLowerCase().split(/[^a-z0-9]+/).filter(token=>token.length>1);
-  const scored=equipment.map(asset=>{
+  const measurement = suggestedMeasurement(column), directional = measurement === "Exported energy" || measurement === "Imported energy";
+  const scored=equipment.filter(asset=>!directional || asset.type==="revenue_meter").map(asset=>{
     let score=0; const identities=[asset.externalId,asset.name,...asset.aliases];
     let identityScore=0;
     identities.forEach(identity=>{const key=normalized(identity);if(key&&header.includes(key))identityScore=Math.max(identityScore,10);else identityScore=Math.max(identityScore,tokens.filter(token=>token.length>=3&&!/^(temp|power|energy|meter|sensor|device|inverter|module|array)$/.test(token)&&normalized(identity).includes(token)).length*2)}); score+=identityScore;
     asset.channels.forEach(channel=>{const key=normalized(channel);if(key&&header.includes(key))score+=3});
-    if(asset.type==="revenue_meter"&&/meter|mtr|revenue|pcc|energy/.test(column.toLowerCase()))score+=4;
+    if(asset.type==="revenue_meter"&&(directional||/meter|mtr|revenue|pcc|energy/.test(column.toLowerCase())))score+=4;
     if(asset.type==="inverter"&&/inverter|(^|_)inv|ac.?power|dc.?power/.test(column.toLowerCase()))score+=4;
     if(asset.type==="weather_sensor"&&/irradi|poa|ghi|temp|wind|weather|snow/.test(column.toLowerCase()))score+=6;
     if(asset.type==="module_group"&&/module|string|array|block/.test(column.toLowerCase()))score+=4;
     return {asset,score};
   }).sort((a,b)=>b.score-a.score);
   const top=scored[0], tied=top&&top.score>0&&scored.filter(item=>item.score===top.score).length>1;
-  if(!top||top.score<3||tied) return {column,equipmentId:"",measurement:suggestedMeasurement(column),confidence:"low",reason:tied?"Multiple equipment nodes match":"No configured equipment identifier found"};
-  return {column,equipmentId:top.asset.id,measurement:suggestedMeasurement(column),confidence:top.score>=8?"high":"medium",reason:top.score>=8?"Equipment ID or alias matched":"Type and channel pattern matched"};
+  if(!top||top.score<3||tied) return {column,equipmentId:"",measurement,confidence:"low",reason:tied?"Multiple equipment nodes match":"No configured equipment identifier found"};
+  return {column,equipmentId:top.asset.id,measurement,confidence:top.score>=8?"high":"medium",reason:top.score>=8?"Equipment ID or alias matched":"Type and channel pattern matched"};
 }
 
 export function autoMapping(headers: string[]): Mapping {

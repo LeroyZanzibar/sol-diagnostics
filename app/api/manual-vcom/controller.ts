@@ -2,7 +2,7 @@ import { getManualVcomRuntime, type VcomNativeJob, type VcomWindowReference } fr
 import { getBucketBinding } from '../../../db/binding';
 import type { VcomAction, VcomManualJob, VcomSettingsPublic, VcomWorkspace } from '../../manual-vcom-types';
 import type { PerformancePreview } from '../../../db/performance-store';
-import { createVcomClient, discoverVcom, planVcomImport, normalizeVcomWindow, validateVcomMappings } from '../../../selfhost/vcom-provider.mjs';
+import { createVcomClient, discoverVcom, planVcomImport, normalizeVcomWindow, validateVcomMappings, vcomBranchMeterBindings } from '../../../selfhost/vcom-provider.mjs';
 import { PerformanceValidationError, type IncomingReading } from '../../performance-ingest';
 import { loadPerformanceContext, assertPerformanceWritable, previewPerformanceProvider, commitPerformancePreview,
   PerformanceConflictError, requiredText, performanceJson, type PerformanceContext } from '../performance-data/service';
@@ -25,7 +25,8 @@ function publicJob(context:PerformanceContext,job:VcomNativeJob):VcomManualJob {
   // Whitelist the public contract; plans, auth, leases and private state stay native.
   return {id:job.id,siteId:job.siteId,requestId:job.requestId,generation:job.generation,fromDate:job.fromDate,throughDate:job.throughDate,
     status:receipt?'committed':job.status,createdAt:job.createdAt,updatedAt:job.updatedAt,nextAttemptAt:receipt?null:job.nextAttemptAt,
-    completedRequests:job.completedRequests,totalRequests:job.totalRequests,message:receipt?'Imported. Run analysis manually when ready.':job.message,
+    completedRequests:job.completedRequests,totalRequests:job.totalRequests,message:receipt?'Imported. Run analysis manually when ready.':
+      job.errorCode==='stale-meter-mapping'?'A VCOM device no longer matches its revenue meter. Review Field mapping and start a new download.':job.message,
     errorCode:receipt?null:job.errorCode,stageId:job.stageId,preview,result:receipt||job.result,quality:job.quality};
 }
 export async function manualVcomWorkspace(siteId:string,jobId?:string):Promise<VcomWorkspace> {
@@ -36,6 +37,9 @@ function compatible(context:PerformanceContext,job:VcomNativeJob) {
   getManualVcomRuntime().store.cas(job.siteId,job.generation);
   if(context.modelRevision!==job.plan.modelRevision)throw new PerformanceConflictError('The array model changed. Start a new explicit import.','stale-model');
   if(context.dataset.revision!==job.plan.datasetRevision)throw new PerformanceConflictError('Saved readings changed. Start a new explicit import.','stale-dataset');
+  const bindings=vcomBranchMeterBindings({discovery:job.plan.discovery,mappings:job.plan.mappings,equipment:context.equipment});
+  if(bindings.issues.length)throw new PerformanceConflictError(bindings.issues.join(' ').slice(0,2000),'stale-meter-mapping');
+  return bindings.exports;
 }
 function reconcile(context:PerformanceContext,job:VcomNativeJob):boolean {
   if(!job.stageId)return false;
@@ -133,7 +137,7 @@ async function readWindow(reference:VcomWindowReference):Promise<{readings:Incom
   const text=await object.text();if(await digest(text)!==reference.sha256)throw new PerformanceConflictError('A normalized source window changed.','source-mismatch');
   const data=JSON.parse(text);if(!Array.isArray(data.readings)||data.readings.length!==reference.readings)throw new PerformanceConflictError('The saved window count changed.','source-mismatch');return data;
 }
-const localCodes=new Set(['stale-configuration','stale-generation','stale-model','stale-dataset','stale-preview','stale-lease','stale-vcom-approval','limit','stage-retry-limit','credential-key-unavailable','invalid-credentials','credentials-required','source-mismatch','chunk-unavailable','chunk-mismatch','validation','maintenance','migration-required','request-id-conflict','job-active','job-not-found','job-not-retryable','discovery-mismatch','receipt-missing','receipt-mismatch','preview-active','runtime-unavailable']);
+const localCodes=new Set(['stale-configuration','stale-generation','stale-model','stale-dataset','stale-preview','stale-lease','stale-vcom-approval','stale-meter-mapping','limit','stage-retry-limit','credential-key-unavailable','invalid-credentials','credentials-required','source-mismatch','chunk-unavailable','chunk-mismatch','validation','maintenance','migration-required','request-id-conflict','job-active','job-not-found','job-not-retryable','discovery-mismatch','receipt-missing','receipt-mismatch','preview-active','runtime-unavailable']);
 function safeFailure(error:unknown) {
   const value=error as {code?:string;retryable?:boolean;retryAt?:number|string;status?:number;statusCode?:number};
   const code=String(value?.code||'');
@@ -156,7 +160,7 @@ export function manualVcomError(error:unknown) {
 export async function workManualVcom(signal?:AbortSignal) {
   const store=getManualVcomRuntime().store,job=store.claim();if(!job)return {worked:false};const token=job.leaseToken!;
   try{
-    const context=await loadPerformanceContext(job.siteId);compatible(context,job);await assertPerformanceWritable(context);
+    const context=await loadPerformanceContext(job.siteId),branchExportMeterSources=compatible(context,job);await assertPerformanceWritable(context);
     const current=()=>{signal?.throwIfAborted();store.heartbeat(job.id,token);};current();
     if(job.completedRequests<job.totalRequests){
       const chunk=await createVcomClient({auth:store.credentials(job.siteId)}).get(job.plan.requests[job.completedRequests],{signal});
@@ -174,7 +178,7 @@ export async function workManualVcom(signal?:AbortSignal) {
         if(new TextEncoder().encode(manifest).byteLength>8*1024*1024)throw new PerformanceValidationError('The source manifest exceeds its safety limit.');
         await immutableObject(manifestKey,manifest);current();store.beginStage(job.id,token);
         async function* batches(){for(const reference of references){current();const window=await readWindow(reference);for(let index=0;index<window.readings.length;index+=2000){current();yield window.readings.slice(index,index+2000);}}}
-        const preview=await previewPerformanceProvider(context,{timezone:job.plan.timezone,gridTimestamp:job.plan.startUtc,sourceImportId:`vcom:${job.id}`,originalObjectKey:manifestKey},batches(),current);
+        const preview=await previewPerformanceProvider(context,{timezone:job.plan.timezone,gridTimestamp:job.plan.startUtc,sourceImportId:`vcom:${job.id}`,originalObjectKey:manifestKey,branchExportMeterSources},batches(),current);
         try{current();store.finishStage(job.id,token,preview);}catch(error){context.store.cancel(preview.stageId);throw error;}
       }
     }

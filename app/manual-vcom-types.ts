@@ -7,7 +7,7 @@ export type VcomCredentialsInput = { mode: "basic"; apiKey: string; username: st
 export type VcomSourceKind = "simulation" | "irradiance" | "inverter" | "meter-export" | "meter-import" | "poa";
 export type VcomSource = {
   id: string; name: string; kind: VcomSourceKind; deviceId: string | null;
-  measurement: "Expected Production" | "Irradiance" | "Energy" | "Other";
+  measurement: "Expected Production" | "Irradiance" | "Energy" | "Other" | "Exported energy" | "Imported energy";
   unit: string; sourceUnit: string; aggregation: string;
   eligible: boolean; reason: string | null;
 };

@@ -393,6 +393,18 @@ class SitePerformanceStore {
     check(!staged || sameChannel(staged, channel), 'CHANNEL_CONFLICT', 'Conflicting channel definitions in the import.', 409);
     if (!staged) this.#stmt('INSERT INTO staged_channels VALUES (?,?,?,?,?)').run(stageId, channel.id, channel.equipmentId, channel.measurement, channel.unit);
   }
+  #checkMeterChannels(stageId, revenueMeterIds) {
+    if (!revenueMeterIds?.length) return;
+    const meters = new Set(revenueMeterIds), seen = new Set();
+    const saved = this.#stmt('SELECT 1 FROM channels WHERE equipment_id=? AND measurement=? AND id<>? LIMIT 1');
+    for (const channel of this.#stmt("SELECT id,equipment_id,measurement FROM staged_channels WHERE stage_id=? AND measurement IN ('Energy','Imported energy')").all(stageId)) {
+      if (!meters.has(channel.equipment_id)) continue;
+      const key = JSON.stringify([channel.equipment_id, channel.measurement]);
+      check(!seen.has(key) && !saved.get(channel.equipment_id, channel.measurement, channel.id), 'CHANNEL_CONFLICT',
+        `Use the existing interval ${channel.measurement === 'Energy' ? 'export' : 'import'} channel; only one channel per direction is allowed for revenue meter ${channel.equipment_id}.`, 409);
+      seen.add(key);
+    }
+  }
   #flush(stageId, batch) {
     transaction(this.#db, () => {
       this.#assertLoading(stageId);
@@ -447,7 +459,7 @@ class SitePerformanceStore {
       // Grid validation belongs to this exact revision, not a newer head. Check
       // under the writer lock before allocating a stage or opening the input.
       check(options === undefined || base.revision === expectedRevision, 'STALE_PREVIEW', 'Site data changed while the import was being validated; create a new preview.', 409);
-      check(base.revision === 0 || base.intervalMinutes === metadata.intervalMinutes, 'CADENCE_MISMATCH', 'Import cadence must match the saved site cadence.', 409);
+      this.#checkCadence(base, metadata.intervalMinutes);
       check(this.#stmt("SELECT COUNT(*) n FROM stages WHERE status IN ('loading','preview')").get().n < MAX_ACTIVE_STAGES, 'STAGE_CAPACITY', 'Too many pending imports for this site; commit or cancel a preview first.', 429);
       this.#stmt("INSERT INTO stages(stage_id,token,base_revision,status,metadata_json,created_at,expires_at) VALUES (?,?,?,'loading',?,?,?)").run(stageId, randomBytes(32).toString('hex'), base.revision, JSON.stringify(metadata), nowISO(), new Date(Date.now() + STAGE_TTL_MS).toISOString());
     });
@@ -475,6 +487,19 @@ class SitePerformanceStore {
       check(consumed > 0, 'EMPTY_IMPORT', 'The import contains no readings.');
       return transaction(this.#db, () => {
         const saved = this.#assertLoading(stageId);
+        this.#checkMeterChannels(stageId, options?.revenueMeterIds);
+        // The HTTP body and raw import metadata cannot supply attribution. Only
+        // the validated server stage path can attest to staged physical sources.
+        if (metadata.source !== 'migration' && options?.branchExportMeterSources?.length && options.revenueMeterIds?.length > 1) {
+          const sources = new Map(options.branchExportMeterSources);
+          const attributed = this.#stmt("SELECT DISTINCT equipment_id FROM staged_channels WHERE stage_id=? AND measurement='Energy' ORDER BY equipment_id")
+            .all(stageId).map(row => row.equipment_id).filter(id => sources.has(id)).map(id => [id, sources.get(id)]);
+          if (attributed.length) {
+            metadata.branchExportMeterSources = attributed;
+            saved.metadata_json = JSON.stringify(metadata);
+            this.#stmt('UPDATE stages SET metadata_json=? WHERE stage_id=?').run(saved.metadata_json, stageId);
+          }
+        }
         const preview = this.#summarize(saved);
         this.#stmt("UPDATE stages SET status='preview',preview_json=? WHERE stage_id=?").run(JSON.stringify(preview), stageId);
         return preview;
@@ -500,6 +525,13 @@ class SitePerformanceStore {
     return this.#publicPreview(this.#stageRecord(stageId));
   }
   commit(stageId, options) {return this.#using(() => this.#commit(stageId, options));}
+  #checkCadence(dataset, intervalMinutes) {
+    // Channels are appended only at commit and never removed. An import-only
+    // history may use its own durations but cannot lock in the site's cadence.
+    check(dataset.revision === 0 || dataset.intervalMinutes === intervalMinutes ||
+      !this.#stmt("SELECT 1 FROM channels WHERE measurement!='Imported energy' LIMIT 1").get(),
+    'CADENCE_MISMATCH', 'Import cadence must match the saved site cadence.', 409);
+  }
   #commit(stageId, options) {
     this.#cleanup();
     return transaction(this.#db, () => {
@@ -518,7 +550,7 @@ class SitePerformanceStore {
       check(preview.counts.overlapping === 0 || options.approveOverlap === true, 'OVERLAP_APPROVAL_REQUIRED', 'Every overlap requires explicit approval, including identical readings.', 409);
       check(text(options.actor), 'INVALID_ACTOR', 'An import approval actor is required.');
       const before = this.describe(saved.base_revision);
-      check(before.revision === 0 || before.intervalMinutes === preview.metadata.intervalMinutes, 'CADENCE_MISMATCH', 'Import cadence no longer matches the site.', 409);
+      this.#checkCadence(before, preview.metadata.intervalMinutes);
       const revision = before.revision + 1;
       check(Number.isSafeInteger(revision), 'REVISION_LIMIT', 'Revision counter exhausted.', 507);
       const committedAt = nowISO();
@@ -623,8 +655,16 @@ class SitePerformanceStore {
     const scopes = Array.from(provenance.scopes, scope => {
       check(scope && typeof scope === 'object' && !Array.isArray(scope), 'INVALID_PROVENANCE', 'Each provenance scope must be an input-scope object.');
       scopeFilter(scope);
+      const projection = scope.branchExport;
+      if (projection !== undefined) {
+        check(projection?.version === 1 && Array.isArray(projection.meters) && projection.meters.length >= 2 && projection.meters.length <= 10_000 &&
+          Array.from(projection.meters).every(pair => Array.isArray(pair) && pair.length === 2 && text(pair[0], 1024) && text(pair[1], 1024, true)) &&
+          new Set(projection.meters.map(([id]) => id)).size === projection.meters.length,
+        'INVALID_PROVENANCE', 'Invalid pinned branch export projection.');
+      }
       // Retain precisely the contract fields and detach all caller-owned arrays.
-      return {start: scope.start, end: scope.end, ...(scope.equipmentIds !== undefined ? {equipmentIds: [...scope.equipmentIds]} : {}), ...(scope.measurements !== undefined ? {measurements: [...scope.measurements]} : {})};
+      return {start: scope.start, end: scope.end, ...(scope.equipmentIds !== undefined ? {equipmentIds: [...scope.equipmentIds]} : {}), ...(scope.measurements !== undefined ? {measurements: [...scope.measurements]} : {}),
+        ...(projection ? {branchExport: {version: 1, meters: projection.meters.map(([id, physicalId]) => [id, physicalId])}} : {})};
     });
     check(Array.from(provenance.hashes).every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)), 'INVALID_PROVENANCE', 'Analysis input hashes must be SHA-256 hex strings.');
     const json = canonicalJSON({version: 1, siteId: provenance.siteId, revision: provenance.revision, revisionId: provenance.revisionId, scopes, hashes: [...provenance.hashes], dependencyScope: 'analysis-range'});

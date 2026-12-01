@@ -65,12 +65,12 @@ test('phone starts collapsed; selection and no-result changes never reopen panel
  }finally{h.dispose();}
 });
 
-test('explicit refresh retains actual check time; no polling; source failure preserves known online status',async()=>{
+test('explicit refresh retains actual check time; saved-status polling; source failure preserves known online status',async()=>{
  let fail=false;const check='2026-11-27T17:00:00Z';
  const h=harness({fetch:async url=>url.startsWith('/api/equipment')?Response.json({equipment:equipment(),verified:true}):fail?Response.json({available:false,error:'Source not reachable',sourceUpdatedAt:null,sites:[{...monitorRecord('a','unknown'),lastCheckAt:null}]}):Response.json({available:true,error:null,sourceUpdatedAt:check,sites:[monitorRecord('a')]})});
  try{h.render({sites:[site('a')]});await h.flush();h.pin('a');h.render();await h.flush();
  const timestamp=nodes(panel(h,'sol-map-site-panel')).find(n=>n.type==='time');assert.equal(timestamp.props.dateTime,check);
- assert.equal(h.timers.size,0);assert.equal(requestCount(h,'/api/map-monitor'),1);
+ assert.deepEqual([...h.timers.values()].map(t=>t.ms),[900000]);assert.equal(requestCount(h,'/api/map-monitor'),1);
  fail=true;click(h,'Refresh');await h.flush();
  assert.equal(requestCount(h,'/api/map-monitor'),2);assert.match(html(panel(h,'sol-map-site-panel')),/Online/);
  assert.equal(nodes(panel(h,'sol-map-site-panel')).find(n=>n.type==='time').props.dateTime,check);

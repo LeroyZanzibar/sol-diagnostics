@@ -25,7 +25,7 @@ type ImportRecord = {
 const EMPTY_MAPPING: Mapping = { timestamp: "", expectedProduction: "", equipment: "", measurement: "", value: "", unit: "" };
 const MAX_FILE_SIZE = 100 * 1024 * 1024;
 const DIRECT_UPLOAD_LIMIT = 512 * 1024;
-const measurements = ["Active power","DC power","Energy","Cumulative energy","POA irradiance","GHI irradiance","Module temperature","Ambient temperature","Wind speed","Availability","Status","Snow code","Other"];
+const measurements = ["Active power","DC power","Energy","Exported energy","Imported energy","Cumulative energy","POA irradiance","GHI irradiance","Module temperature","Ambient temperature","Wind speed","Availability","Status","Snow code","Other"];
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -50,6 +50,10 @@ function createUploadId(){
   if(typeof crypto.randomUUID==="function")return crypto.randomUUID();
   const bytes=new Uint8Array(16);crypto.getRandomValues(bytes);
   return [...bytes].map(value=>value.toString(16).padStart(2,"0")).join("");
+}
+
+function withAnalysisCadence(dataset: PerformanceDataset, cadence: unknown) {
+  return {...dataset, analysisIntervalMinutes: typeof cadence==='number'&&Number.isFinite(cadence)&&cadence>0?cadence:null};
 }
 
 export default function TelemetryUploads({ sites, initialSiteId, onBack, notify, onImported }: { sites: ManagedSite[]; initialSiteId?:string; onBack: () => void; notify: (message: string) => void; onImported?:(siteId:string)=>void }) {
@@ -86,7 +90,7 @@ export default function TelemetryUploads({ sites, initialSiteId, onBack, notify,
   const [uploadProgress,setUploadProgress]=useState(0);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState("");
-  const [dataset,setDataset]=useState<PerformanceDataset|null>(null);
+  const [dataset,setDataset]=useState<(PerformanceDataset & {analysisIntervalMinutes: number | null})|null>(null);
   const [datasetLoading,setDatasetLoading]=useState(true);
   const [datasetError,setDatasetError]=useState('');
   const [datasetRevision,setDatasetRevision]=useState(0);
@@ -114,7 +118,7 @@ export default function TelemetryUploads({ sites, initialSiteId, onBack, notify,
     const index=headers.indexOf(effectiveMapping.equipment); const known=new Set(equipment.flatMap(asset=>[asset.externalId,asset.name,...asset.aliases].map(normalized)));
     return [...new Set(rows.slice(0,1000).map(row=>row[index]).filter(Boolean))].filter(value=>!known.has(normalized(value)));
   },[effectiveMapping.equipment,headers,rows,equipment]);
-  const duplicateTargets = useMemo(()=>{const seen=new Set<string>(),duplicates=new Set<string>();activeSignalMappings.forEach(item=>{if(!item.equipmentId)return;const key=`${item.equipmentId}|${item.measurement}`;if(seen.has(key))duplicates.add(key);seen.add(key)});return duplicates.size},[activeSignalMappings]);
+  const duplicateTargets = useMemo(()=>{const seen=new Set<string>(),duplicates=new Set<string>();activeSignalMappings.forEach(item=>{if(!item.equipmentId)return;const key=JSON.stringify([item.equipmentId,item.measurement==="Exported energy"?"Energy":item.measurement]);if(seen.has(key))duplicates.add(key);seen.add(key)});return duplicates.size},[activeSignalMappings]);
   const mappingConcerns = activeSignalMappings.filter(item=>!item.equipmentId||item.confidence==="low").length + unmatchedEquipmentIds.length + duplicateTargets;
   const measurementNormalization=useMemo(()=>{
     if(!mapping.measurement)return [];
@@ -130,7 +134,8 @@ export default function TelemetryUploads({ sites, initialSiteId, onBack, notify,
       if(controller.signal.aborted||currentSiteRef.current!==siteId)return;
       const saved=data.dataset as PerformanceDataset|undefined;
       if(!saved||saved.siteId!==siteId)throw new Error('Unable to load this site’s cumulative dataset.');
-      setDataset(saved);setImports((data.imports||[]) as PerformanceImportAudit[]);setCurrentFile((data.legacyImport||null) as ImportRecord|null);setRequiresMigration(Boolean(data.requiresMigration));
+      setDataset(withAnalysisCadence(saved,data.analysisIntervalMinutes));
+      setImports((data.imports||[]) as PerformanceImportAudit[]);setCurrentFile((data.legacyImport||null) as ImportRecord|null);setRequiresMigration(Boolean(data.requiresMigration));
       const sourceTimezone=saved.timezone||(data.legacyImport as ImportRecord|undefined)?.timezone;
       if(sourceTimezone&&isValidTimezone(sourceTimezone))setTimezone(current=>current||sourceTimezone);
     }).catch(reason=>{if(!controller.signal.aborted&&currentSiteRef.current===siteId)setDatasetError(reason instanceof Error?reason.message:'Unable to load performance data.');}).finally(()=>{if(!controller.signal.aborted&&currentSiteRef.current===siteId)setDatasetLoading(false);});
@@ -212,7 +217,7 @@ export default function TelemetryUploads({ sites, initialSiteId, onBack, notify,
       setBusy(true);
       try {
         if (!processorRef.current) throw new Error("Choose a CSV file again.");
-        const checked = await processorRef.current.validate(effectiveMapping, activeSignalMappings, equipment, timezone, timestampConvention,dataset?.intervalMinutes);
+        const checked = await processorRef.current.validate(effectiveMapping, activeSignalMappings, equipment, timezone, timestampConvention,dataset?.analysisIntervalMinutes??undefined);
         if(epoch!==requestEpoch.current||currentSiteRef.current!==siteId)return;
         setValidation({ ...checked, warnings: checked.warnings + mappingConcerns });
         setDetectedTypes(detectTypes(headers, rows, effectiveMapping));
@@ -275,7 +280,7 @@ export default function TelemetryUploads({ sites, initialSiteId, onBack, notify,
     const updated=data.dataset as PerformanceDataset|undefined;
     if(!updated||updated.siteId!==saved.siteId||!Number.isSafeInteger(updated.revision)||updated.revision<saved.result.revision)throw new Error('The commit is recorded, but cumulative data could not be verified. Check its status before continuing.');
     if(epoch!==requestEpoch.current||currentSiteRef.current!==saved.siteId)return;
-    setDataset(updated);setImports((data.imports||[]) as PerformanceImportAudit[]);setRequiresMigration(Boolean(data.requiresMigration));setPendingPreview(null);setApproveOverlap(false);setPreviewConflict(false);setCommitUncertain(false);setError('');
+    setDataset(withAnalysisCadence(updated,data.analysisIntervalMinutes));setImports((data.imports||[]) as PerformanceImportAudit[]);setRequiresMigration(Boolean(data.requiresMigration));setPendingPreview(null);setApproveOverlap(false);setPreviewConflict(false);setCommitUncertain(false);setError('');
     setStep(1);setFile(null);setHeaders([]);setRows([]);setMapping(EMPTY_MAPPING);setFormatOverride(null);setValidation(null);setDetectedTypes([]);setSignalMappings([]);setRowCount(0);
     processorRef.current?.close();processorRef.current=null;if(inputRef.current)inputRef.current.value='';
     setApiRevision(value=>value+1);setCsvExpanded(false);
@@ -330,7 +335,7 @@ export default function TelemetryUploads({ sites, initialSiteId, onBack, notify,
   const exportHelp="Spreadsheet safety: formula-like text gets a leading apostrophe; numeric values are unchanged.";
   function apiImported(data:VcomVerifiedData,job:VcomManualJob){
     if(currentSiteRef.current!==siteId||job.siteId!==siteId||data.dataset.siteId!==siteId||job.status!=='committed')return;
-    setDataset(data.dataset);setImports(data.imports);setRequiresMigration(data.requiresMigration);setDatasetError('');setDatasetLoading(false);
+    setDataset(withAnalysisCadence(data.dataset,data.analysisIntervalMinutes));setImports(data.imports);setRequiresMigration(data.requiresMigration);setDatasetError('');setDatasetLoading(false);
     if(pendingPreview)setPreviewConflict(true);
     onImported?.(siteId);
   }

@@ -15,7 +15,8 @@ export const equipment=(siteId='a')=>[asset('meter','revenue_meter',null,siteId)
 export const monitorRecord=(id,status='online')=>({siteId:id,status,lastCheckAt:'2026-11-27T17:00:00Z',evidenceAt:'2026-11-27T16:45:00Z',coverage:true,reason:'saved evidence',identity:'saved',systemKey:id,lastAttemptAt:null,lastAttemptStatus:null});
 export function harness({phone=false,fetch,modelOnly=false,mapFails=false}={}){
  let current,cursor=0,dirty=false,tree,props;const frames=new Map(),queue=new Set(),dom=new Map(),requests=[],timers=new Map();let timerId=0;
- const doc={activeElement:null};const engineCalls=[];let onPin=null,onMapState=null;
+ const listeners=new Map();
+ const doc={activeElement:null,visibilityState:'visible',addEventListener(type,fn){if(!listeners.has(type))listeners.set(type,new Set());listeners.get(type).add(fn);},removeEventListener(type,fn){listeners.get(type)?.delete(fn);}};const engineCalls=[];let onPin=null,onMapState=null;
  const engine={update(...args){engineCalls.push(['update',...args]);},fit(...args){engineCalls.push(['fit',...args]);},locate(...args){engineCalls.push(['locate',...args]);},orbit(){engineCalls.push(['orbit']);},retry(){engineCalls.push(['retry']);},destroy(){engineCalls.push(['destroy']);}};
  const slot=init=>{const i=cursor++;return current.slots[i]??(current.slots[i]=init());};
  const memo=(fn,deps)=>{const s=slot(()=>({}));if(!s.deps||!deps||deps.some((d,i)=>d!==s.deps[i])){s.value=fn();s.deps=deps;}return s.value;};
@@ -34,7 +35,9 @@ export function harness({phone=false,fetch,modelOnly=false,mapFails=false}={}){
   if(n.props.ref&&typeof n.props.ref==='object')n.props.ref.current=host;
   return React.createElement(n.type,{...n.props,key:n.key??path,children:renderNode(n.props.children,`${path}.h`)});
  }
- const h={requests,engineCalls,document:doc,dom,timers,get tree(){return tree;},pin:id=>onPin(id),mapState:s=>onMapState(s),
+ const h={requests,engineCalls,document:doc,dom,timers,listeners,get tree(){return tree;},pin:id=>onPin(id),mapState:s=>onMapState(s),
+ visibility(state){doc.visibilityState=state;for(const fn of listeners.get('visibilitychange')??[])fn();},
+ fire(ms){const entry=[...timers].find(([,t])=>t.ms===ms);if(!entry)throw new Error(`No ${ms}ms timer`);timers.delete(entry[0]);entry[1].fn();},
  render(next=props){props=next??{};dirty=false;seenFrames.clear();tree=renderNode(React.createElement(root,props));for(const [path,frame]of frames)if(!seenFrames.has(path)){for(const s of frame.slots){s.cleanup?.();queue.delete(s);}frames.delete(path);}return tree;},
  async flush(){for(let i=0;i<20;i++){for(const s of [...queue]){queue.delete(s);s.cleanup?.();s.cleanup=s.fn();}await settle();if(dirty)h.render();if(!queue.size&&!dirty)break;}return tree;},
  dispose(){for(const frame of frames.values())for(const s of frame.slots)s.cleanup?.();},

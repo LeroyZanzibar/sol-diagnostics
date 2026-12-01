@@ -1,0 +1,135 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadSource, modelCapacityBindings } from './source-module.mjs';
+import { PerformanceStoreManager } from '../selfhost/performance-store.mjs';
+import { LocalDatabase, LocalBucket } from '../selfhost/storage.mjs';
+
+const time=loadSource('app/telemetry-time.ts');
+const csv=loadSource('app/telemetry-csv.ts',[],{...time,...modelCapacityBindings()});
+const ingest=loadSource('app/performance-ingest.ts',[],{...time,...csv});
+const equipment=[{id:'a',type:'revenue_meter',name:'East',externalId:'A',aliases:'[]'}, {id:'b',type:'revenue_meter',name:'West',externalId:'B',aliases:'[]'}];
+const options={equipment,timezone:'UTC',timestampConvention:'end'};
+const stamp=(hour,minute='00')=>`2026-01-01T${hour}:${minute}:00.000Z`;
+const raw=(hour,measurement,value,equipmentId='a',minute='00')=>({timestamp:stamp(hour,minute),equipmentId,measurement,value});
+const open=csv=>()=>new Response(csv).body;
+const plain=value=>JSON.parse(JSON.stringify(value));
+
+test('new branch mappings reject explicit site-total export in CSV headers and JSON channel IDs, but a lone meter is compatible',async()=>{
+  const text='time,Site total export (kWh),B export (kWh)\n2026-01-01T01:00Z,100,40\n2026-01-01T02:00Z,100,40';
+  const signals=[{column:'Site total export (kWh)',equipmentId:'a',measurement:'Energy'},{column:'B export (kWh)',equipmentId:'b',measurement:'Energy'}];
+  const input={...options,mapping:{timestamp:'time'},signals};
+  await assert.rejects(ingest.prepareCsvImport(open(text),input),/aggregate|site.total/i);
+  for (const label of ['Site Export Total (kWh)', 'Total exported plant energy (kWh)', 'Whole-site export (kWh)']) {
+    const original='Site total export (kWh)';
+    await assert.rejects(ingest.prepareCsvImport(open(text.replace(original,label)),{...input,signals:[{...signals[0],column:label},signals[1]]}),/aggregate|site.total/i);
+  }
+  assert.equal(csv.siteAggregateEnergyLabel('Site West meter export total (kWh)'),false);
+  assert.throws(()=>ingest.prepareJsonImport({...options,intervalMinutes:60,readings:[{...raw('01','Energy',100),channelId:'site_total_export_kWh'},raw('01','Energy',40,'b')]}),/aggregate|site.total/i);
+  assert.throws(()=>ingest.prepareJsonImport({...options,intervalMinutes:60,readings:[{...raw('01','Energy',100),channelId:'meter:B:M_E_INT_EXP'}]}),/physical revenue meter/i);
+  await assert.rejects(ingest.prepareCsvImport(open(text),{...input,equipment:[{...equipment[0],externalId:signals[0].column},equipment[1]]}),/aggregate|site.total/i);
+  const single=await ingest.prepareCsvImport(open(text.replace(',B export (kWh)','').replaceAll(',40','')),{...input,equipment:[equipment[0]],signals:signals.slice(0,1)});
+  assert.equal(single.intervalMinutes,60);
+});
+
+test('initial JSON and CSV infer hourly interval endings from export only and reject half-hour imported rows',async()=>{
+  const production=[raw('01','Energy',60),raw('02','Energy',40)];
+  const off=[raw('01','Imported energy',7,'a','30'),raw('02','Imported energy',5,'a','30')];
+  assert.throws(()=>ingest.prepareJsonImport({...options,readings:[...production,...off]}),/imported energy.*grid/i);
+  const json=ingest.prepareJsonImport({...options,readings:[...production,raw('00','Imported energy',7)]});
+  assert.equal(json.intervalMinutes,60);
+  assert.deepEqual(Array.from(json.readings.filter(r=>r.channel.measurement==='Energy'),r=>r.timestamp),[stamp('00'),stamp('01')]);
+  const long={...options,mapping:{timestamp:'time',equipment:'device',measurement:'metric',value:'value'},signals:[]};
+  const text='time,device,metric,value\n2026-01-01T01:00Z,a,Energy,60\n2026-01-01T02:00Z,a,Energy,40';
+  await assert.rejects(ingest.prepareCsvImport(open(text+'\n2026-01-01T01:30Z,a,Imported energy,7\n2026-01-01T02:30Z,a,Imported energy,5'),long),/imported energy.*grid/i);
+  const wide={...options,mapping:{timestamp:'time'},signals:[{column:'export',equipmentId:'a',measurement:'Energy'},{column:'import',equipmentId:'a',measurement:'Imported energy'}]};
+  const csvText='time,export,import\n2026-01-01T01:00Z,60,\n2026-01-01T02:00Z,40,\n2026-01-01T01:30Z,,7\n2026-01-01T02:30Z,,5';
+  await assert.rejects(ingest.prepareCsvImport(open(csvText),wide),/imported energy.*grid/i);
+  const [headers,...inputRows]=csvText.split('\n').map(row=>row.split(','));
+  const browser=csv.calculateValidation(headers,inputRows,wide.mapping,wide.signals,'UTC','end');
+  assert.equal(browser.intervalMinutes,60);
+  assert.equal(browser.inconsistentIntervals,2);
+
+  const compatible=await ingest.prepareCsvImport(open(text+'\n2026-01-01T00:00Z,a,Imported energy,7'),long);
+  assert.equal(compatible.intervalMinutes,60);
+  const rows=[];for await(const r of compatible.readings)rows.push(r);
+  assert.deepEqual(rows.filter(r=>r.channel.measurement==='Energy').map(r=>r.timestamp),[stamp('00'),stamp('01')]);
+});
+
+test('an import-first SQLite dataset cannot set production duration or phase; subsequent imports must align',async t=>{
+  const path=mkdtempSync(join(tmpdir(),'import-first-meter-'));
+  const manager=new PerformanceStoreManager(join(path,'performance'));
+  const db=new LocalDatabase(join(path,'shared.sqlite'),'drizzle'),bucket=new LocalBucket(db,join(path,'objects'));
+  t.after(()=>{manager.close();db.close();rmSync(path,{recursive:true,force:true});});
+  db.sqlite.exec("INSERT INTO site_settings(id,name) VALUES ('site','Solar site'); INSERT INTO equipment_assets(id,site_id,type,name,external_id) VALUES ('a','site','revenue_meter','East','A'),('b','site','revenue_meter','West','B');");
+  const bindings={...ingest,...time,...csv,getDatabaseBinding:()=>db,getBucketBinding:()=>bucket,getPerformanceStoreManager:()=>manager,optionalPerformanceStoreManager:()=>manager,depotCleanupInProgress:async()=>false};
+  const a=loadSource('app/api/performance-data/analysis.ts',[],bindings);
+  const svc=loadSource('app/api/performance-data/service.ts',[],{...bindings,branchMeterSources:a.branchMeterSources});
+  const route=loadSource('app/api/performance-data/route.ts',[],{...bindings,...svc});
+  const preview=(readings,extra={})=>svc.previewPerformanceJson({siteId:'site',timezone:'UTC',timestampConvention:'end',readings,...extra});
+  const store=manager.site('site');
+  const save=(p,overlap=false)=>store.commit(p.stageId,{previewToken:p.previewToken,approveOverlap:overlap,modelRevision:p.metadata.modelRevision,actor:'test'});
+  const reportedCadence=async()=>(await (await route.GET(new Request('http://example.test/api/performance-data?siteId=site'))).json()).analysisIntervalMinutes;
+  save(await preview([raw('00','Imported energy',9,'a','45'),raw('01','Imported energy',7,'a','15')]));
+  assert.equal(store.describe(1).intervalMinutes,30);
+  assert.equal(await reportedCadence(),null);
+  const production=[raw('02','Energy',60),raw('03','Energy',40),raw('02','Energy',0,'b'),raw('03','Energy',25,'b')];
+  save(await preview(production));
+  assert.equal(store.describe().intervalMinutes,60);
+  assert.equal(await reportedCadence(),60);
+  const first=a.performanceAnalysisInput('site'), provenance=a.captureAnalysisProvenance('first',first,equipment);
+  assert.deepEqual(Array.from(provenance.scopes,s=>[s.start,s.end]),[[stamp('01'),stamp('02')]]);
+  const snapshot=()=>new Response(a.canonicalAnalysisCsv(a.performanceAnalysisInput('site'),equipment)).text();
+  const before=await snapshot();
+  await assert.rejects(preview([raw('01','Imported energy',300,'a','30')]),/imported energy.*grid/i);
+  await assert.rejects(preview([raw('01','Imported energy',300)],{intervalMinutes:30}),/cadence/i);
+  assert.equal(store.describe().revision,2);
+  save(await preview([raw('04','Imported energy',42)]));
+  assert.equal(await snapshot(),before);
+  assert.equal(a.assessAnalysisFreshness('site','first').status,'current');
+  assert.deepEqual([...store.rows()].filter(r=>r.channel.measurement==='Imported energy').map(r=>[r.timestamp,r.value]),[[stamp('00','15'),9],[stamp('00','45'),7],[stamp('03'),42]]);
+});
+
+test('historical SQLite data counts meter components once, omits competing channels, and retains raw data',async t=>{
+  const path=mkdtempSync(join(tmpdir(),'historical-meter-')),manager=new PerformanceStoreManager(path);
+  t.after(()=>{manager.close();rmSync(path,{recursive:true,force:true});});
+  const store=manager.site('site');
+  const cell=(hour,equipmentId,value,explicitId=null,measurement='Energy')=>({timestamp:stamp(hour),channel:{id:JSON.stringify([equipmentId,measurement,explicitId]),equipmentId,measurement,unit:'kWh'},value});
+  const east='meter:A:M_E_INT_EXP',west='meter:B:M_E_INT_EXP';
+  const plainEast=(hour,value)=>{const row=cell(hour,'a',value,east);return {...row,channel:{...row.channel,id:east}};};
+  const rows=[cell('00','a',60,'Site total export (kWh)'),cell('00','a',60,'Site Export Total (kWh)'),cell('00','a',20,east),cell('00','b',40,west),cell('01','a',20,east),plainEast('01',20),cell('01','b',40,west),cell('02','a',0,east),plainEast('02',null),cell('02','b',40,west),cell('03','a',99,'plant_combined_energy'),cell('04','a',3,null,'Imported energy')];
+  const stage=await store.stage({source:'csv',fileName:'legacy.csv',timezone:'UTC',intervalMinutes:60,modelRevision:'model'},rows);
+  store.commit(stage.stageId,{previewToken:stage.previewToken,approveOverlap:false,modelRevision:'model',actor:'test'});
+  const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...time,...csv,getPerformanceStoreManager:()=>manager,optionalPerformanceStoreManager:()=>manager});
+  const record=analysis.performanceAnalysisInput('site');
+  const extract=async assets=>(await new Response(analysis.canonicalAnalysisCsv(record,assets)).text()).trim().split('\n').slice(1).map(line=>line.split(',').map(item=>item.slice(1,-1)).slice(0,4));
+  const projected=await extract(equipment);
+  assert.deepEqual(projected.filter(row=>row[1]==='a').map(row=>[row[0],row[3]]),[[stamp('00'),'20'],[stamp('01'),''],[stamp('02'),'0']]);
+  assert.deepEqual(projected.filter(row=>row[1]==='b').map(row=>Number(row[3])),[40,40,40]);
+  const replacement=await extract([{...equipment[0],externalId:'C'},equipment[1]]);
+  assert.deepEqual([...new Set(replacement.map(row=>row[1]))],['b'],'a retained explicit export name proves B but not the replacement for A');
+  const ambiguous=await extract([{...equipment[0],externalId:'B'},equipment[1]]);
+  assert.deepEqual(ambiguous,[],'an explicit name cannot independently prove a duplicated physical ID');
+  assert.equal(analysis.captureAnalysisProvenance('historical',record,equipment).scopes[0].end,stamp('02'));
+  const bindings={...time,...csv,...analysis,...modelCapacityBindings()};
+  const multi=loadSource('app/api/performance-summary/multi-meter.ts',[],bindings);
+  const engine=loadSource('app/api/performance-summary/route.ts',['buildSummary','buildAnalysis'],{...bindings,...multi});
+  const summary=await engine.buildSummary(record,equipment);
+  engine.buildAnalysis(summary,equipment);
+  const coverage=summary.exportCoverage.days[0];
+  assert.equal(coverage.knownExportKwh,140,'60 measured + 40 partial + 40 measured');
+  assert.equal(coverage.completeMeasuredIntervals,2);
+  assert.equal(coverage.partialIntervals,1);
+  assert.equal([...store.rows()].length,rows.length);
+  assert.deepEqual(plain([...store.rows()].find(row=>row.channel.id.includes('Site total export')).value),60);
+  assert.equal((await extract([equipment[0]])).filter(row=>row[0]===stamp('00')).length,3,'single-meter legacy input is not reclassified');
+  const renamed=[{...equipment[0],id:'site_total_export_kWh'},equipment[1]];
+  const branch=rows.find(row=>row.channel.id===JSON.stringify(['a','Energy',east]));
+  const direct={...branch,channel:{...branch.channel,id:'site_total_export_kWh',equipmentId:'site_total_export_kWh'}};
+  const next=await store.stage({source:'csv',fileName:'legacy.csv',timezone:'UTC',intervalMinutes:60,modelRevision:'model'},[direct]);
+  store.commit(next.stageId,{previewToken:next.previewToken,approveOverlap:false,modelRevision:'model',actor:'test'});
+  const renamedCsv=await new Response(analysis.canonicalAnalysisCsv(analysis.performanceAnalysisInput('site'),renamed)).text();
+  assert.doesNotMatch(renamedCsv,/"site_total_export_kWh","Energy","20"/,'destination identity is not source evidence');
+});

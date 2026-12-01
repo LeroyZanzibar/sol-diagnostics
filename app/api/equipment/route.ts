@@ -91,7 +91,8 @@ export async function PUT(request: Request) {
   try {
     const payload = await request.json() as { siteId?:string; equipment?:EquipmentAsset[]; verified?:boolean };
     const siteId = payload.siteId?.trim();
-    const incomingItems = Array.isArray(payload.equipment) ? payload.equipment : [];
+    if (!Array.isArray(payload.equipment)) return Response.json({ error:"Equipment must be an array." }, { status:400 });
+    const incomingItems = payload.equipment;
     if (!siteId) return Response.json({ error:"A site is required." }, { status:400 });
     const [site]=await getDb().select({id:siteSettings.id}).from(siteSettings).where(eq(siteSettings.id,siteId)).limit(1);
     if (!site) return Response.json({ error:"This site is not available." }, { status:404 });
@@ -99,7 +100,7 @@ export async function PUT(request: Request) {
     if (incomingItems.length > 500) return Response.json({ error:"A site may contain up to 500 configuration nodes." }, { status:400 });
     const ids = new Set(incomingItems.map(item=>item.id));
     if (ids.size !== incomingItems.length) return Response.json({ error:"Every equipment node needs a unique ID." }, { status:400 });
-    if (incomingItems.filter(item=>item.type==="revenue_meter").length > 1) return Response.json({ error:"Only one revenue meter can sit at the top of this hierarchy." }, { status:400 });
+
     for (const item of incomingItems) {
       if (!item.id || !item.name?.trim() || !item.externalId?.trim() || !validTypes.has(item.type)) return Response.json({ error:"Each node needs a name, equipment ID, and valid type." }, { status:400 });
       if (item.parentId && !ids.has(item.parentId)) return Response.json({ error:`${item.name} has an invalid parent.` }, { status:400 });

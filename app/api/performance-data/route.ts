@@ -1,6 +1,6 @@
 import { readBoundedJson, PerformanceValidationError } from "../../performance-ingest";
 import { loadPerformanceContext, previewPerformanceJson, previewLegacyPerformance, commitPerformancePreview,
-  performanceJson, performanceError, requiredText } from "./service";
+  performanceJson, performanceError, requiredText, existingCadence } from "./service";
 
 export async function GET(request: Request) {
   try {
@@ -8,7 +8,8 @@ export async function GET(request: Request) {
     const context = await loadPerformanceContext(requiredText(query.get("siteId"), "site ID"));
     const stageId = query.get("stageId");
     if (stageId !== null) return performanceJson({ preview: context.store.preview(requiredText(stageId, "stage ID")) });
-    return performanceJson({ dataset: context.dataset, imports: context.store.imports(), legacyImport: context.legacyImport, requiresMigration: context.requiresMigration });
+    return performanceJson({ dataset: context.dataset, analysisIntervalMinutes: existingCadence(context).knownIntervalMinutes ?? null,
+      imports: context.store.imports(), legacyImport: context.legacyImport, requiresMigration: context.requiresMigration });
   } catch (error) { return performanceError(error); }
 }
 export async function POST(request: Request) {

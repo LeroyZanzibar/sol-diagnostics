@@ -10,25 +10,56 @@ export function useMapMonitor(siteKey: string, refresh: number) {
   const [error, setError] = useState('');
   const [sourceUpdatedAt, setSourceUpdatedAt] = useState<string | null>(null);
   useEffect(() => {
-    let active = true, timedOut = false;
-    const controller = new AbortController();
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 15_000);
-    setLoading(true); setError('');
-    void (async () => {
-      try {
-        const response = await fetch('/api/map-monitor', { signal: controller.signal, cache: 'no-store' });
-        if (!response.ok) throw new Error('Saved monitor status is unavailable.');
-        const data = await response.json() as MapMonitorResponse;
-        if (!Array.isArray(data.sites) || typeof data.available !== 'boolean') throw new Error('Invalid monitor response.');
-        if (!active) return;
-        setRecords(previous => mergeMonitor(previous, data));
-        setSourceUpdatedAt(data.sourceUpdatedAt);
-        setError(data.error || (!data.available ? 'Monitor source unavailable. Retaining any previously loaded evidence.' : ''));
-      } catch (error) {
-        if (active) setError(timedOut ? 'Monitor request timed out. Previously loaded evidence is unchanged.' : error instanceof Error ? error.message : 'Monitor status could not be loaded.');
-      } finally { clearTimeout(timer); if (active) setLoading(false); }
-    })();
-    return () => { active = false; clearTimeout(timer); controller.abort(); };
+    let active = true;
+    let nextRead: ReturnType<typeof setTimeout> | undefined;
+    let pending: { controller: AbortController; timeout?: ReturnType<typeof setTimeout> } | null = null;
+    const cancel = () => {
+      clearTimeout(nextRead); nextRead = undefined;
+      const request = pending; pending = null;
+      if (request) { clearTimeout(request.timeout); request.controller.abort(); }
+    };
+    const read = () => {
+      if (!active || document.visibilityState !== 'visible' || pending) return;
+      clearTimeout(nextRead); nextRead = undefined;
+      const request = { controller: new AbortController(), timeout: undefined as ReturnType<typeof setTimeout> | undefined };
+      pending = request;
+      const current = () => active && pending === request;
+      // Schedule only after settlement: a slow response cannot overlap a tick.
+      const finish = () => {
+        clearTimeout(request.timeout); pending = null; setLoading(false);
+        if (active && document.visibilityState === 'visible') nextRead = setTimeout(read, 15 * 60_000);
+      };
+      setLoading(true);
+      // Keep the previous error visible until a successful read replaces it.
+      request.timeout = setTimeout(() => {
+        if (!current()) return;
+        setError('Monitor request timed out. Previously loaded evidence is unchanged.');
+        // Invalidate before abort; even an abort-ignoring body cannot commit late.
+        finish(); request.controller.abort();
+      }, 15_000);
+      void (async () => {
+        try {
+          const response = await fetch('/api/map-monitor', { signal: request.controller.signal, cache: 'no-store' });
+          if (!current()) return;
+          if (!response.ok) throw new Error('Saved monitor status is unavailable.');
+          const data = await response.json() as MapMonitorResponse;
+          if (!current()) return;
+          if (!data || !Array.isArray(data.sites) || typeof data.available !== 'boolean') throw new Error('Invalid monitor response.');
+          setRecords(previous => mergeMonitor(previous, data));
+          setSourceUpdatedAt(data.sourceUpdatedAt);
+          setError(data.error || (!data.available ? 'Monitor source unavailable. Retaining any previously loaded evidence.' : ''));
+        } catch (error) {
+          if (current()) setError(error instanceof Error ? error.message : 'Monitor status could not be loaded.');
+        } finally { if (current()) finish(); }
+      })();
+    };
+    const visibilityChanged = () => {
+      if (document.visibilityState === 'visible') read();
+      else { cancel(); setLoading(false); }
+    };
+    document.addEventListener('visibilitychange', visibilityChanged);
+    if (document.visibilityState === 'visible') read(); else setLoading(false);
+    return () => { active = false; cancel(); document.removeEventListener('visibilitychange', visibilityChanged); };
   }, [siteKey, refresh]);
   return { records, loading, error, sourceUpdatedAt };
 }

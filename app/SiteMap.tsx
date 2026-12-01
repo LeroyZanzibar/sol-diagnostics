@@ -36,7 +36,7 @@ export default function SiteMap({ sites }: { sites: MappableSite[] }) {
   const model = useMemo(() => saved && !saved.loading && !saved.error ? equipmentModel(saved.equipment,saved.siteId) : null, [saved]);
   const counts = useMemo(() => statusCounts(sites,monitor.records), [sites,monitor.records]);
   const mappedCount = visible.filter(site => coordinates(site)).length;
-  const visibleKey = JSON.stringify(visible.map(site => [site.id,site.latitude,site.longitude]));
+  const geographyKey = JSON.stringify(filterSites(sites,{},query,activeRegion,'all').map(site => [site.id,site.latitude,site.longitude]));
   const selectRef = useRef<(id: string) => void>(() => {});
   selectRef.current = (id: string) => {
     const site = visible.find(site => site.id === id); if (!site) return;
@@ -59,9 +59,9 @@ export default function SiteMap({ sites }: { sites: MappableSite[] }) {
     return () => { disposed = true; owned?.destroy(); if (engine.current === owned) engine.current = null; };
   }, [mapRetry]);
   useEffect(() => { engine.current?.update(visible,monitor.records,selected?.id ?? null); }, [visible,monitor.records,selected?.id,engineEpoch]);
-  useEffect(() => { engine.current?.fit(visible); /* fit only the geographic result set, never a panel change */
+  useEffect(() => { engine.current?.fit(visible); /* fit on navigation/geography changes, not monitor-driven membership changes */
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleKey,activeRegion,query,status,engineEpoch]);
+  }, [geographyKey,activeRegion,query,status,engineEpoch]);
   const collapse = (panel: 'site' | 'model') => {
     if (panel === 'site') { setSiteOpen(false); siteTab.current?.focus(); }
     else { setModelOpen(false); modelTab.current?.focus(); }
@@ -145,7 +145,7 @@ export default function SiteMap({ sites }: { sites: MappableSite[] }) {
     </div>
     <footer className="sol-map-source-note" aria-live="polite">
       {monitor.error ? <span className="sol-map-source-error">{monitor.error}</span> : <span>Saved monitor evidence{monitor.sourceUpdatedAt ? ` · Source updated ${checkTime(monitor.sourceUpdatedAt)}` : ' · No source timestamp available'}.</span>}
-      <span>Refresh reads saved results only. No live acquisition or polling.</span>
+      <span>Saved statuses refresh automatically every 15 minutes while this page is visible. No live acquisition.</span>
     </footer>
   </section>;
 }

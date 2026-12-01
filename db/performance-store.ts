@@ -11,6 +11,7 @@ export type PerformanceReading = {
   channel: PerformanceChannel;
   value: PerformanceValue;
 };
+type BranchMeterSource = [id: string, physicalId: string];
 export type PerformanceImportMetadata = {
   source: "csv" | "api" | "migration";
   fileName: string;
@@ -20,6 +21,8 @@ export type PerformanceImportMetadata = {
   sourceImportId?: string;
   originalObjectKey?: string;
   sourceTimestampConvention?: "start" | "end";
+  /** Server-validated node/physical-source pairs for export cells supplied by this stage. */
+  branchExportMeterSources?: BranchMeterSource[];
 };
 export type PerformanceImportCounts = {
   added: number;
@@ -72,6 +75,8 @@ export type PerformanceInputScope = {
   end: string;
   equipmentIds?: string[];
   measurements?: string[];
+  /** Pinned projection policy for new multi-meter analyses only. */
+  branchExport?: { version: 1; meters: BranchMeterSource[] };
 };
 export type PerformanceAnalysisProvenance = {
   version: 1;
@@ -89,7 +94,7 @@ export type PerformanceImportAudit = PerformanceCommit & {
 };
 export interface SitePerformanceStore {
   describe(revision?: number): PerformanceDataset;
-  stage(metadata: PerformanceImportMetadata, readings: Iterable<PerformanceReading> | AsyncIterable<PerformanceReading>, options?: { expectedRevision: number }): Promise<PerformancePreview>;
+  stage(metadata: PerformanceImportMetadata, readings: Iterable<PerformanceReading> | AsyncIterable<PerformanceReading>, options?: { expectedRevision: number; revenueMeterIds?: readonly string[]; branchExportMeterSources?: readonly BranchMeterSource[] }): Promise<PerformancePreview>;
   preview(stageId: string): PerformancePreview;
   commit(stageId: string, options: { previewToken: string; approveOverlap: boolean; modelRevision: string; actor: string }): PerformanceCommit;
   cancel(stageId: string): PerformancePreview;

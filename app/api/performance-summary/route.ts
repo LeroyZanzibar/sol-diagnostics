@@ -1,12 +1,14 @@
 import { readCheckpoint, writeCheckpoint, analysisJsonResponse } from "./checkpoint-storage";
 import { isCompletedAnalysisRun, publishedAnalysisAvailable } from "../analysis-history/availability";
-import { arrayCapacityModel } from "../../array-capacity";
+import { arrayBranches, arrayCapacityModel } from "../../array-capacity";
+import { analyzeMultipleMeters, type ExportCoverage } from "./multi-meter";
 import { inverterExpectationContext, type InverterExpectationContext } from "./inverter-expectation";
 import { transformerAnalysisContext, transformerIntervalTotals, limitTransformerLosses } from "./transformer-limits";
 import { meterMappingError } from "../../meter-mapping";
+import { meterEnergyDirection, siteAggregateEnergyLabel } from "../../telemetry-csv";
 import { packSummary, unpackSummary, compactIssueEvidence, issueSaveIndex } from "./analysis-storage";
 import { currentAnalysisInput, readManifest } from "../data-history/service";
-import { canonicalAnalysisCsv, captureAnalysisProvenance, resumeAnalysisProvenance, analysisRevisionIsCurrent, legacyAnalysisInputIsCurrent, assessAnalysisFreshness } from "../performance-data/analysis";
+import { canonicalAnalysisCsv, captureAnalysisProvenance, resumeAnalysisProvenance, analysisRevisionIsCurrent, legacyAnalysisInputIsCurrent, assessAnalysisFreshness, branchMeterSources, explicitPhysicalMeterExport } from "../performance-data/analysis";
 import type { PerformanceAnalysisProvenance } from "../../../db/performance-store";
 import { historyCsv, decodeHistoryCells, type HistoryCell } from "../../data-history";
 import { issueEventKey, issueEvidenceSignature, defaultConfidence } from "../../issue-review";
@@ -74,7 +76,7 @@ type EquipmentProduction = {
   readingCount: number;
   source: Source;
 };
-type TelemetrySummary = Omit<CauseSummary, "intervalIrradiance" | "equipmentProduction"> & {
+export type TelemetrySummary = Omit<CauseSummary, "intervalIrradiance" | "equipmentProduction"> & {
   parserVersion?: number;
   methodId?: string;
   timezone?: string;
@@ -82,6 +84,7 @@ type TelemetrySummary = Omit<CauseSummary, "intervalIrradiance" | "equipmentProd
   intervalMinutes?: number;
   timestamps?: string[];
   telemetryQuality?: Record<string, unknown>;
+  exportCoverage?: ExportCoverage;
   dailyProduction: DailyPoint[];
   dailyIrradiance?: IrradiancePoint[];
   intervalIrradiance?: IntervalIrradiancePoint[];
@@ -99,10 +102,11 @@ type TelemetrySummary = Omit<CauseSummary, "intervalIrradiance" | "equipmentProd
 };
 type PublicTelemetrySummary = {
   timezone?: string;
+  exportCoverage?: ExportCoverage;
   dailyProduction: DailyPoint[];
-  totalEnergyKwh: number;
+  totalEnergyKwh: number | null;
   latestDate: string;
-  latestDayEnergyKwh: number;
+  latestDayEnergyKwh: number | null;
   readingCount: number;
   source: Source;
 };
@@ -130,7 +134,7 @@ type IntervalAssessment = {
   rule?: string;
   derivedExpectedKwh?: number;
 };
-type PerformanceIssue = {
+export type PerformanceIssue = {
   eventKey?:string;evidenceSignature?:string;confidenceDetail?:ReturnType<typeof defaultConfidence>;
   id: string;
   timezone?: string;
@@ -182,10 +186,11 @@ type Accumulator = {
   productionSignalSeen: boolean;
 };
 
-const PARSER_VERSION = 29;
-const OUTAGE_METHOD_ID = "outage-only-v2";
-// Outage-only calculation identity. Completed older snapshots retain their identity.
-const supportedParser = (version: unknown) => Number(version) === PARSER_VERSION;
+// Keep the single-meter identity and all completed snapshots unchanged.
+const SINGLE_METER_METHOD = { parserVersion: 29, methodId: "outage-only-v2" };
+const MULTI_METER_METHOD = { parserVersion: 30, methodId: "multi-meter-outage-v1" };
+const usesMultipleMeters = (assets: {type: string}[]) => assets.filter(a => a.type === "revenue_meter").length > 1;
+const calculationIdentity = (assets: {type: string}[]) => usesMultipleMeters(assets) ? MULTI_METER_METHOD : SINGLE_METER_METHOD;
 const MIN_IRRADIANCE_WM2 = 50;
 
 function safeJson<T>(value: string, fallback: T) {
@@ -211,19 +216,26 @@ function measurementFrom(value: string) {
   if (/(?:active|ac).*power|power|kw|mw/.test(text)) return "Active power";
   return "Other";
 }
-function toKwh(raw: string, unit: string, header: string) {
-  if (!raw.trim()) return null;
-  const value = Number(raw.replace(/,/g, "").trim());
-  if (!Number.isFinite(value)) return null;
+function productionNumber(raw: string, nonnegative = false) {
+  const text = raw.trim();
+  if (!text) return null;
+  // Inverter evidence must be a decimal reading, not a value coerced to zero
+  // (for example, a comma-only CSV cell after removing grouping separators).
+  if (nonnegative && !/^[+-]?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return null;
+  const value = Number(text.replace(/,/g, ""));
+  return Number.isFinite(value) && (!nonnegative || value >= 0) ? value : null;
+}
+function toKwh(raw: string, unit: string, header: string, nonnegative = false) {
+  const value = productionNumber(raw, nonnegative);
+  if (value === null) return null;
   const hint = `${unit} ${header}`.toLowerCase();
   if (/\bmwh\b/.test(hint)) return value * 1000;
   if (/\bwh\b/.test(hint) && !/\b[mk]wh\b/.test(hint)) return value / 1000;
   return value;
 }
-function toKw(raw: string, unit: string, header: string) {
-  if (!raw.trim()) return null;
-  const value = Number(raw.replace(/,/g, "").trim());
-  if (!Number.isFinite(value)) return null;
+function toKw(raw: string, unit: string, header: string, nonnegative = false) {
+  const value = productionNumber(raw, nonnegative);
+  if (value === null) return null;
   const hint = `${unit} ${header}`.toLowerCase();
   if (/\bmw(?:ac)?\b/.test(hint)) return value * 1000;
   if (/\bw(?:ac)?\b/.test(hint) && !/\b[mk]w(?:ac)?\b/.test(hint))
@@ -385,7 +397,11 @@ function equipmentCapacity(
   asset: typeof equipmentAssets.$inferSelect,
   equipment: (typeof equipmentAssets.$inferSelect)[],
 ) {
-  if (asset.type === "revenue_meter") return gridCapacity(equipment);
+  if (asset.type === "revenue_meter") {
+    if (!usesMultipleMeters(equipment)) return gridCapacity(equipment);
+    const branch = arrayBranches(equipment).find(b => b.meter.id === asset.id);
+    return branch ? arrayCapacityModel(branch.assets).gridExportKw ?? 0 : 0;
+  }
   if (asset.type === "transformer") return arrayCapacityModel(equipment).branches.find(b=>b.id===asset.id)?.modeledCeilingKw || 0;
   if (asset.type === "inverter")
     return Math.max(0, Number(asset.acRatedCapacityKw) || 0);
@@ -465,6 +481,7 @@ function equipmentSiteImpactPercent(
   return Math.min(100, Math.max(0, (contribution / gross) * 100));
 }
 function gridCapacity(equipment: (typeof equipmentAssets.$inferSelect)[]) {
+  if (usesMultipleMeters(equipment)) return arrayCapacityModel(equipment).gridExportKw ?? 0;
   const meter = equipment.find((item) => item.type === "revenue_meter");
   const gross = grossArrayCapacity(equipment);
   const line = Math.min(
@@ -569,6 +586,7 @@ type IntervalLossEvidence = {
   lossUnknown?: boolean;
   expectedUnknown?: boolean;
   hierarchyCovered?: boolean;
+  productionUnknown?: boolean;
   attributedInverterLossKwh?: number;
   residualLossKwh?: number;
 };
@@ -720,6 +738,12 @@ function* buildAnalysisSteps(
   equipment: (typeof equipmentAssets.$inferSelect)[],
   batch?: { offset: number; limit: number; issues: PerformanceIssue[] },
 ) {
+  if (usesMultipleMeters(equipment)) {
+    yield { stage: "reconcile" as AnalysisStage, completed: 0, total: 1 };
+    const analysis = analyzeMultipleMeters(summary, equipment, MIN_IRRADIANCE_WM2);
+    return { ...analysis, affectedDays: affectedDayCount(analysis.issues), recurringIssues: [],
+      inverterExpectation: undefined, transformerLimits: undefined, telemetryQuality: undefined };
+  }
   const transformerContext = transformerAnalysisContext(summary, equipment);
   const telemetryPlan = prepareTelemetry(summary, equipment);
   const transformerTotals = transformerIntervalTotals(summary, transformerContext.model);
@@ -804,7 +828,22 @@ async function buildSummary(
   if (signals.some(signal => signal.measurement === "Cumulative energy")) {
     throw new Error("Cumulative energy readings must be converted to interval energy (kWh) before import. Map interval readings as Energy.");
   }
-  const mappingError = meterMappingError(equipment, roles, signals);
+  const multipleMeters = usesMultipleMeters(equipment);
+  const meterSources = multipleMeters ? branchMeterSources(equipment) : new Map<string,string>();
+  function acceptsInput(id: string, measurement: string, label: string, sourceId?: string) {
+    if (!multipleMeters) return true;
+    const physicalId = meterSources.get(id);
+    if (physicalId === undefined) return measurement !== "Imported energy";
+    if (measurement === "Imported energy" || measurement === "Active power") return false;
+    if (historyMetadata.performanceStore || measurement !== "Energy" && measurement !== "Exported energy") return true;
+    if (explicitPhysicalMeterExport(label,id,physicalId)) return !sourceId || sourceId === label;
+    const direction = meterEnergyDirection(label);
+    return direction !== "import" && direction !== "ambiguous" && !siteAggregateEnergyLabel(label) && explicitPhysicalMeterExport(sourceId,id,physicalId);
+  }
+  const acceptedSignals = multipleMeters ? signals.filter(signal =>
+    acceptsInput(signal.equipmentId!,signal.measurement || measurementFrom(signal.column!),signal.column!)) : signals;
+  const rejectedSignals = signals.filter(signal => !acceptedSignals.includes(signal));
+  const mappingError = multipleMeters ? "" : meterMappingError(equipment, roles, signals);
   if (mappingError) throw new Error(mappingError);
   const validation = safeJson<Record<string, unknown>>(record.validation, {});
   const timezone = record.timezone;
@@ -856,7 +895,15 @@ async function buildSummary(
     header: string,
     timestamp: string,
   ) => {
-    if (!assetsById.has(equipmentId)) return;
+    const asset = assetsById.get(equipmentId);
+    if (!asset) return;
+    // A meter's imported energy and active power are not its interval export.
+    // Only the mapped export channel or supported branch fallback can establish
+    // multi-meter export. Keep legacy single-meter behavior.
+    const multiMeter = multipleMeters && asset.type === "revenue_meter";
+    const inverterEvidence = multipleMeters && asset.type === "inverter";
+    if (multiMeter && measurement === "Exported energy") measurement = "Energy";
+
     if (snowSensorIds.has(equipmentId)) {
       // Codes are categorical: never average or add them, and never carry them forward.
       if (["Snow code", "Status", "Other"].includes(measurement) && raw.trim() !== "" && Number.isFinite(Number(raw.trim()))) {
@@ -874,8 +921,10 @@ async function buildSummary(
         accumulator.expectedProduction.set(timestamp, value);
     } else if (measurement === "Energy") {
       accumulator.productionSignalSeen = true;
-      const value = toKwh(raw, unit, header);
-      if (value !== null) {
+      // Reject unusable evidence before it can affect aggregation or source
+      // selection. Only an observed zero can support a zero export estimate.
+      const value = toKwh(raw, unit, header, inverterEvidence);
+      if (value !== null && (!(multiMeter || inverterEvidence) || (Number.isFinite(value) && value >= 0))) {
         accumulator.energy.set(
           timestamp,
           (accumulator.energy.get(timestamp) || 0) + value,
@@ -887,8 +936,8 @@ async function buildSummary(
       // output. It stays in the retained source data and is never production.
       accumulator.productionSignalSeen = true;
       {
-        const value = toKw(raw, unit, header);
-        if (value !== null) {
+        const value = toKw(raw, unit, header, inverterEvidence);
+        if (value !== null && (!inverterEvidence || (Number.isFinite(value) && value >= 0))) {
           accumulator.power.set(
             timestamp,
             (accumulator.power.get(timestamp) || 0) + value,
@@ -949,16 +998,19 @@ async function buildSummary(
     // Snow/status events may arrive asynchronously; they do not establish a production interval.
     const longId = roles.equipment ? resolveEquipment(row[indexes[roles.equipment]] || "") : undefined;
     const rawMeasurement = roles.measurement ? row[indexes[roles.measurement]] || "" : "";
-    const longMeasurement = historyMetadata.performanceStore ? rawMeasurement : measurementFrom(rawMeasurement);
-    const intervalMeasurement = (measurement: string) => ["Energy", "Active power", "Expected Production"].includes(measurement) || /irradiance/i.test(measurement);
+    const longMeasurement = historyMetadata.performanceStore ? rawMeasurement : multipleMeters && /^meter:.*:M_E_INT_EXP$/.test(rawMeasurement) ? "Energy" : measurementFrom(rawMeasurement);
+    const sourceId = roles.channelId ? row[indexes[roles.channelId]] || undefined : undefined;
+    const longAccepted = longId && acceptsInput(longId,longMeasurement,rawMeasurement,sourceId);
+    const intervalMeasurement = (measurement: string) => ["Energy", "Active power", "Expected Production", "Exported energy"].includes(measurement) || /irradiance/i.test(measurement);
     const hasLongValue = Boolean(roles.value && row[indexes[roles.value]]?.trim());
     const categorical = (measurement: string) => ["Snow code", "Status", "Other", "Availability"].includes(measurement);
-    const hasCategoricalValue = Boolean(longId && (snowSensorIds.has(longId) || categorical(longMeasurement)) && hasLongValue) ||
-      signals.some(signal => (snowSensorIds.has(signal.equipmentId!) || categorical(signal.measurement || measurementFrom(signal.column!))) && row[indexes[signal.column!]]?.trim());
+    const hasCategoricalValue = Boolean(longId && longAccepted && (snowSensorIds.has(longId) || categorical(longMeasurement)) && hasLongValue) ||
+      acceptedSignals.some(signal => (snowSensorIds.has(signal.equipmentId!) || categorical(signal.measurement || measurementFrom(signal.column!))) && row[indexes[signal.column!]]?.trim());
     const hasIntervalValue = Boolean(roles.expectedProduction && row[indexes[roles.expectedProduction]]?.trim()) ||
-      Boolean(longId && !snowSensorIds.has(longId) && intervalMeasurement(longMeasurement) && hasLongValue) ||
-      signals.some(signal => !snowSensorIds.has(signal.equipmentId!) && intervalMeasurement(signal.measurement || measurementFrom(signal.column!)) && row[indexes[signal.column!]]?.trim());
-    if ((!hasCategoricalValue || hasIntervalValue) && !(historyMetadata.performanceStore && longId && snowSensorIds.has(longId))) timestamps.add(timestamp);
+      Boolean(longId && longAccepted && !snowSensorIds.has(longId) && intervalMeasurement(longMeasurement) && hasLongValue) ||
+      acceptedSignals.some(signal => !snowSensorIds.has(signal.equipmentId!) && intervalMeasurement(signal.measurement || measurementFrom(signal.column!)) && row[indexes[signal.column!]]?.trim());
+    const rejectedValue = (longId && !longAccepted && hasLongValue) || rejectedSignals.some(signal => row[indexes[signal.column!]]?.trim());
+    if (((!hasCategoricalValue && !rejectedValue) || hasIntervalValue) && !(historyMetadata.performanceStore && longId && snowSensorIds.has(longId))) timestamps.add(timestamp);
     if (roles.expectedProduction) {
       const expected = toKwh(
         row[indexes[roles.expectedProduction]] || "",
@@ -970,10 +1022,9 @@ async function buildSummary(
     }
     const unit = roles.unit ? row[indexes[roles.unit]] || "" : "";
     if (roles.equipment && roles.measurement && roles.value) {
-      const equipmentId = resolveEquipment(row[indexes[roles.equipment]] || "");
-      if (equipmentId)
+      if (longId && longAccepted)
         addReading(
-          equipmentId,
+          longId,
           longMeasurement,
           row[indexes[roles.value]] || "",
           unit,
@@ -981,7 +1032,7 @@ async function buildSummary(
           timestamp,
         );
     }
-    signals.forEach((signal) => {
+    acceptedSignals.forEach((signal) => {
       const column = signal.column as string;
       addReading(
         signal.equipmentId as string,
@@ -1020,11 +1071,15 @@ async function buildSummary(
       const selected = accumulator.energyReadings
         ? accumulator.energy
         : accumulator.power;
-      const intervalProduction = [...selected.entries()]
+      const inverterEvidence = multipleMeters && asset.type === "inverter";
+      const entries = [...selected.entries()];
+      // Summing readings or scaling power to interval energy can overflow.
+      const validEntries = inverterEvidence ? entries.filter(([, energyKwh]) => Number.isFinite(energyKwh) && energyKwh >= 0) : entries;
+      const intervalProduction = validEntries
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([timestamp, energyKwh]) => ({
           timestamp,
-          energyKwh: Math.max(0, energyKwh),
+          energyKwh: inverterEvidence ? energyKwh : Math.max(0, energyKwh),
         }));
       const dailyProduction = dailyFromIntervals(intervalProduction, timezone);
       return {
@@ -1040,7 +1095,7 @@ async function buildSummary(
       } satisfies EquipmentProduction;
     });
   const missingMeter = equipment.find(asset => asset.type === "revenue_meter" && !rawEquipmentProduction.some(p => p.equipmentId === asset.id));
-  if (missingMeter) throw new Error(`No mapped Energy or Active power readings were found for revenue meter ${missingMeter.name}. Review the upload mapping.`);
+  if (missingMeter && !multipleMeters) throw new Error(`No mapped Energy or Active power readings were found for revenue meter ${missingMeter.name}. Review the upload mapping.`);
   const equipmentProduction = rawEquipmentProduction;
   const usePoa = [...accumulators.values()].some(
     (item) => item.poaIrradianceReadings > 0,
@@ -1115,7 +1170,7 @@ async function buildSummary(
   const expectedProductionMap = shiftMap(siteExpectedProduction);
   // A selected site reference owns its missingness too. An equipment channel
   // must not fill its blanks or replace its invalid values.
-  if (!roles.expectedProduction) accumulators.forEach((accumulator) => {
+  if (!roles.expectedProduction && !multipleMeters) accumulators.forEach((accumulator) => {
     accumulator.expectedProduction.forEach((value, timestamp) => {
       if (!expectedProductionMap.has(timestamp))
         expectedProductionMap.set(timestamp, value);
@@ -1124,7 +1179,7 @@ async function buildSummary(
   const expectedProduction = [...expectedProductionMap.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([timestamp, energyKwh]) => ({ timestamp, energyKwh }));
-  const meterProduction = equipmentProduction.find(
+  const meterProduction = equipmentProduction.filter(
     (item) => item.equipmentType === "revenue_meter",
   );
   const inverterProduction = equipmentProduction.filter(
@@ -1135,16 +1190,15 @@ async function buildSummary(
     : equipmentProduction.filter(
         (item) => item.equipmentType !== "weather_sensor",
       );
-  const dailyProduction =
-    meterProduction?.dailyProduction ||
+  // Do not build a first-meter aggregate: coverage is established in reconciliation.
+  const dailyProduction = multipleMeters ? [] : meterProduction[0]?.dailyProduction ||
     combineProduction(fallbackProduction.map((item) => item.dailyProduction));
   const latest = dailyProduction.at(-1);
-  const source = meterProduction?.source || fallbackProduction[0]?.source || "";
-  const readingCount =
-    meterProduction?.readingCount ||
+  const source = multipleMeters ? (meterProduction.some(p => p.readingCount) ? "interval_energy" : "") : meterProduction[0]?.source || fallbackProduction[0]?.source || "";
+  const readingCount = multipleMeters ? meterProduction.reduce((sum, item) => sum + item.readingCount, 0) : meterProduction[0]?.readingCount ||
     fallbackProduction.reduce((sum, item) => sum + item.readingCount, 0);
   return {
-    parserVersion: PARSER_VERSION,
+    parserVersion: calculationIdentity(equipment).parserVersion,
     timezone, timestampConvention,
     snowSensorConfigured: snowSensorIds.size > 0, snowReadingCount, snowDays: [...snowDays].sort(),
     intervalMinutes,
@@ -1213,12 +1267,14 @@ function alignWithArrayModel(
   } satisfies TelemetrySummary;
 }
 function compactSummary(summary: TelemetrySummary) {
+  const latestWithExport = summary.dailyProduction.at(-1);
   return {
     timezone: summary.timezone,
+    ...(summary.exportCoverage ? { exportCoverage: summary.exportCoverage } : {}),
     dailyProduction: summary.dailyProduction,
-    totalEnergyKwh: summary.totalEnergyKwh,
+    totalEnergyKwh: summary.exportCoverage && !latestWithExport ? null : summary.totalEnergyKwh,
     latestDate: summary.latestDate,
-    latestDayEnergyKwh: summary.latestDayEnergyKwh,
+    latestDayEnergyKwh: summary.exportCoverage && latestWithExport?.date !== summary.latestDate ? null : summary.latestDayEnergyKwh,
     readingCount: summary.readingCount,
     source: summary.source,
   } satisfies PublicTelemetrySummary;
@@ -1257,7 +1313,8 @@ async function arrayModelRevision(
     .map((value) => value.toString(16).padStart(2, "0"))
     .join("");
 }
-type PerformanceAnalysis = ReturnType<typeof buildAnalysis> & {
+type PerformanceAnalysis = Omit<ReturnType<typeof buildAnalysis>, "issues"> & {
+  issues: PerformanceIssue[];
   peerComparison?: { referenceSets: Record<number, string[]>; qualification?: unknown;
     referenceQualification?: { deliveryFactor: number; records: Array<{ equipmentId: string }> } };
 };
@@ -1307,9 +1364,10 @@ type AnalysisInputCheckpoint = {
 class IncompatibleAnalysisCheckpoint extends Error {
   constructor() { super("This retained checkpoint uses an incompatible analysis method. Run a new analysis instead of retrying it."); }
 }
-function assertCompatibleCheckpoint(value: unknown) {
-  const checkpoint = value as { parserVersion?: unknown; methodId?: unknown } | null;
-  if (!checkpoint || !supportedParser(checkpoint.parserVersion) || checkpoint.methodId !== OUTAGE_METHOD_ID)
+function assertCompatibleCheckpoint(value: unknown, expected?: ReturnType<typeof calculationIdentity>) {
+  const checkpoint = value as { parserVersion?: unknown; methodId?: unknown; equipment?: {type: string}[] } | null;
+  const identity = expected || (checkpoint?.equipment && calculationIdentity(checkpoint.equipment));
+  if (!checkpoint || !identity || Number(checkpoint.parserVersion) !== identity.parserVersion || checkpoint.methodId !== identity.methodId)
     throw new IncompatibleAnalysisCheckpoint();
 }
 function incompatibleCheckpointResponse() {
@@ -1366,6 +1424,7 @@ function displayPayload(payload: CachedPerformancePayload): CachedPerformancePay
           timestamp: point.timestamp, lossKwh: point.lossKwh,
           countedLossKwh: point.countedLossKwh, intervalMinutes: point.intervalMinutes || intervalMinutes,
           actualKwh: point.actualKwh, expectedKwh: point.expectedKwh, lossUnknown: point.lossUnknown, expectedUnknown: point.expectedUnknown,
+          productionUnknown: point.productionUnknown,
         })),
         summaryIssueNumber: numbers.get(issue.id),
         summaryPeriods: monthlyLosses({ ...issue, timezone, evidence }, intervalMinutes),
@@ -1470,6 +1529,8 @@ export async function GET(request: Request): Promise<Response> {
     ]);
     const cachedRows: (typeof performanceSummaries.$inferSelect)[] = rawCachedRows;
     const modelRevision = inputCheckpoint?.modelRevision || await arrayModelRevision(equipment,site);
+    const identity = calculationIdentity(equipment);
+    const supportedParser = (version: unknown) => Number(version) === identity.parserVersion;
     const cached = cachedRows.find(item => item.importId === record.id);
     const pointer = cached ? safeJson<CachedPerformancePointer | null>(cached.summary, null) : null;
     // A retained older input may still own the sole published pointer. Never
@@ -1614,13 +1675,13 @@ export async function GET(request: Request): Promise<Response> {
         let provenance = job.stage === "read" ? null : resumeAnalysisProvenance(job.attempt_id,record,inputCheckpoint?.provenance);
         if (job.stage === "read") {
           provenance = captureAnalysisProvenance(job.attempt_id, record, equipment);
-          await writeCheckpoint(bucket, `${root}/input.json`, { parserVersion: PARSER_VERSION, methodId: OUTAGE_METHOD_ID, record, equipment, site, modelRevision, provenance });
+          await writeCheckpoint(bucket, `${root}/input.json`, { ...identity, record, equipment, site, modelRevision, provenance });
           const summary = alignWithArrayModel(await buildSummary(record, equipment,
             (completed, total) => report("read", completed, total)), equipment);
           summary.causeContext = { latitude: site.latitude || "", longitude: site.longitude || "", timeZone: record.timezone,
             assumptions: expectedAssumptions(site) };
           await report("read", record.rowCount, record.rowCount);
-          await bucket.put(`${root}/summary.json`, JSON.stringify({...packSummary(summary), methodId: OUTAGE_METHOD_ID}));
+          await bucket.put(`${root}/summary.json`, JSON.stringify({...packSummary(summary), ...identity}));
           await report("equipment", 0, summary.equipmentProduction?.length || 0, true);
         } else if (job.stage === "equipment" || job.stage === "reconcile") {
           // Progress may be ahead of the last durable batch when a request dies.
@@ -1628,16 +1689,16 @@ export async function GET(request: Request): Promise<Response> {
           for(let offset=Math.floor(job.completed/16)*16;!retained&&offset>=16;offset-=16)
             retained=await bucket.get(`${root}/equipment-${offset}.json`);
           const previous = retained ? await readCheckpoint<{parserVersion:number;methodId:string;offset:number;issues:PerformanceIssue[]}>(retained) : {offset:0,issues:[]};
-          if (retained) assertCompatibleCheckpoint(previous);
+          if (retained) assertCompatibleCheckpoint(previous, identity);
           const summary = unpackSummary<TelemetrySummary>(await readSnapshot("summary"));
-          assertCompatibleCheckpoint(summary);
+          assertCompatibleCheckpoint(summary, identity);
           const steps = buildAnalysisSteps(summary, equipment, {offset:previous.offset,limit:16,issues:previous.issues});
           let next = steps.next();
           while (!next.done) {
             if ("equipmentCheckpoint" in next.value && next.value.equipmentCheckpoint) {
               const checkpointName = next.value.stage === "reconcile" ? "equipment-final" : `equipment-${next.value.completed}`;
               await report("equipment", next.value.completed, next.value.total);
-              await writeCheckpoint(bucket, `${root}/${checkpointName}.json`, {parserVersion:PARSER_VERSION,methodId:OUTAGE_METHOD_ID,offset:next.value.completed,...next.value.equipmentCheckpoint});
+              await writeCheckpoint(bucket, `${root}/${checkpointName}.json`, {...identity,offset:next.value.completed,...next.value.equipmentCheckpoint});
               await report(next.value.stage, next.value.stage === "reconcile" ? 0 : next.value.completed,
                 next.value.stage === "reconcile" ? 1 : next.value.total, true);
               return analysisJobResponse((await readJob(database,key))!);
@@ -1645,7 +1706,7 @@ export async function GET(request: Request): Promise<Response> {
             await report(next.value.stage, next.value.completed, next.value.total);
             next = steps.next();
           }
-          const source: CachedPerformancePayload = { parserVersion: PARSER_VERSION, methodId: OUTAGE_METHOD_ID,
+          const source: CachedPerformancePayload = { ...identity,
             modelRevision, provenance, summary: compactSummary(summary), analysis: next.value };
           await report("reconcile", 1, 1);
           await writeCheckpoint(bucket, `${root}/analysis.json`, source);
@@ -1653,22 +1714,22 @@ export async function GET(request: Request): Promise<Response> {
           for (let offset=0;offset<source.analysis.issues.length;offset+=1800) {
             const starts=Array.from({length:Math.min(6,Math.ceil((source.analysis.issues.length-offset)/300))},(_,i)=>offset+i*300);
             await Promise.all(starts.map(start=>writeCheckpoint(bucket, `${root}/save-${start}.json`,
-              {parserVersion:PARSER_VERSION,methodId:OUTAGE_METHOD_ID,issues:issueSaveIndex(source.analysis.issues.slice(start,start+300),resultKey)})));
+              {...identity,issues:issueSaveIndex(source.analysis.issues.slice(start,start+300),resultKey)})));
             await report("reconcile",1,1);
           }
-          await bucket.put(`${root}/save-manifest.json`,JSON.stringify({parserVersion:PARSER_VERSION,methodId:OUTAGE_METHOD_ID,count:source.analysis.issues.length}));
+          await bucket.put(`${root}/save-manifest.json`,JSON.stringify({...identity,count:source.analysis.issues.length}));
           await report("save", 0, source.analysis.issues.length, true);
         } else if (job.stage === "save") {
           const manifest = await bucket.get(`${root}/save-manifest.json`);
           const start = job.completed;
           if (manifest) {
             const savedManifest = await manifest.json<{parserVersion:number;methodId:string;count:number}>();
-            assertCompatibleCheckpoint(savedManifest);
+            assertCompatibleCheckpoint(savedManifest, identity);
             const {count} = savedManifest;
             const page = count ? await readSnapshot<{parserVersion:number;methodId:string;issues:PerformanceIssue[]}>(`save-${start}`) : null;
-            if(page) assertCompatibleCheckpoint(page);
+            if(page) assertCompatibleCheckpoint(page, identity);
             const issues = page?.issues || [];
-            await persistPerformanceIssues({database,siteId,importId:record.id,parserVersion:PARSER_VERSION,modelRevision,
+            await persistPerformanceIssues({database,siteId,importId:record.id,parserVersion:identity.parserVersion,modelRevision,
               analysisObjectKey:resultKey,issues,runIdOverride:job.attempt_id,append:true,checkpoint:()=>report("save",start,count)});
             const end=Math.min(start+issues.length,count);
             await report(end===count?"finalize":"save",end===count?0:end,end===count?1:count,true);
@@ -1678,20 +1739,20 @@ export async function GET(request: Request): Promise<Response> {
           let issues: PerformanceIssue[];
           if (index) {
             const page = await index.json<{parserVersion:number;methodId:string;issues:PerformanceIssue[]}>();
-            assertCompatibleCheckpoint(page);
+            assertCompatibleCheckpoint(page, identity);
             issues = page.issues;
           } else {
             // Same-method compact layouts can retain their saved offset.
             const source = await readSnapshot<CachedPerformancePayload>("analysis");
-            assertCompatibleCheckpoint(source);
+            assertCompatibleCheckpoint(source, identity);
             issues = issueSaveIndex(source.analysis.issues, resultKey);
-            await bucket.put(`${root}/save.json`, JSON.stringify({parserVersion:PARSER_VERSION,methodId:OUTAGE_METHOD_ID,issues}));
+            await bucket.put(`${root}/save.json`, JSON.stringify({...identity,issues}));
           }
           // A request saves a bounded slice, then releases its lease. Browser
           // refreshes and retries resume after the last fully saved slice.
           const end = Math.min(start + 300, issues.length);
           await persistPerformanceIssues({ database, siteId, importId: record.id,
-            parserVersion: PARSER_VERSION, modelRevision, analysisObjectKey: resultKey,
+            parserVersion: identity.parserVersion, modelRevision, analysisObjectKey: resultKey,
             issues: issues.slice(start, end), runIdOverride: job.attempt_id,
             append: true, checkpoint: () => report("save", start, issues.length) });
           await report(end === issues.length ? "finalize" : "save",
@@ -1700,7 +1761,7 @@ export async function GET(request: Request): Promise<Response> {
         } else if (job.stage === "finalize") {
           await report("finalize", 0, 1);
           const source = await readSnapshot<CachedPerformancePayload>("analysis");
-          assertCompatibleCheckpoint(source);
+          assertCompatibleCheckpoint(source, identity);
           provenance = resumeAnalysisProvenance(job.attempt_id,record,source.provenance);
           if (source.modelRevision !== modelRevision) throw new Error("The saved analysis model checkpoint does not match this attempt.");
           const persisted = await readPerformanceIssueReferences(database, job.attempt_id);
@@ -1725,23 +1786,23 @@ export async function GET(request: Request): Promise<Response> {
             timeZone: record.timezone, import: { id: record.id, fileName: record.fileName,
               createdAt: record.createdAt, timestampStart: record.timestampStart, timestampEnd: record.timestampEnd },
             issueDatabase: { analysisRunId: job.attempt_id, persistedIssueCount: issues.length },
-            methodology:{analysisId:job.attempt_id,generatedAt:new Date().toISOString(),calculationVersion:PARSER_VERSION,modelRevision,
+            methodology:{analysisId:job.attempt_id,generatedAt:new Date().toISOString(),calculationVersion:identity.parserVersion,modelRevision,
               inputProvenance:provenance,dependencyScope:"analysis-range",
               equipmentModel:equipment,siteSettings:site,timezone:record.timezone,intervalMinutes:source.analysis.analysisIntervalMinutes,
               partitionHashes:safeJson<Record<string,unknown>>(record.validation,{}).partitionHashes||null,
               timestampConvention:safeJson<Record<string,unknown>>(record.validation,{}).timestampConvention||"start",
               sourceImports:safeJson<Record<string,unknown>>(record.validation,{}).sourceImports||[{id:record.id,fileName:record.fileName,createdAt:record.createdAt}],
               datasetRevision:provenance?.revision ?? (safeJson<Record<string,unknown>>(record.validation,{}).datasetManifest?record.id:null),thresholdAtAnalysis:threshold,thresholdMethod:"Each event must exceed the loss threshold; communications and unknown-loss events remain visible.",inverterExpectation:source.analysis.inverterExpectation,transformerLimits:source.analysis.transformerLimits,
-              method:OUTAGE_METHOD,exclusions:source.analysis.baselineMethod,lowIrradianceThresholdWm2:MIN_IRRADIANCE_WM2} };
+              method:source.analysis.baselineMethod,exclusions:source.analysis.baselineMethod,lowIrradianceThresholdWm2:MIN_IRRADIANCE_WM2} };
           await report("finalize", 0, 1);
           await writeCheckpoint(bucket,`${root}/review-index.json`,{siteId,provenance:payload.provenance,methodology:{inputProvenance:payload.provenance,dependencyScope:"analysis-range"},issueDatabase:payload.issueDatabase,analysis:{recurringIssues,issues:issues.map(({evidence,intervalLosses,sharedSourceEvents,...issue})=>issue)}});
           const saved = await writeCheckpoint(bucket, resultKey, payload, {
             httpMetadata: { contentType: "application/json" },
-            customMetadata: { siteId, importId: record.id, parserVersion: String(PARSER_VERSION), modelRevision },
+            customMetadata: { siteId, importId: record.id, parserVersion: String(identity.parserVersion), modelRevision },
           });
           // Legacy publication also loses to a dataset which has since migrated.
           const latestInput = payload.provenance ? null : await currentAnalysisInput(siteId);
-          const publication = await publishJob(database, job, token, JSON.stringify({ parserVersion: PARSER_VERSION,
+          const publication = await publishJob(database, job, token, JSON.stringify({ parserVersion: identity.parserVersion,
             modelRevision, objectKey: resultKey, analysisRunId: job.attempt_id }), resultKey, issues.length,
             payload.provenance ? () => analysisRevisionIsCurrent(payload!.provenance!) : () => legacyAnalysisInputIsCurrent(siteId,record.id,latestInput?.id));
           sourceEtag = saved?.etag || "";
@@ -1821,11 +1882,11 @@ export async function GET(request: Request): Promise<Response> {
     if (!payload.issueDatabase || !await isCompletedAnalysisRun(database, siteId, payload.issueDatabase.analysisRunId, analysisObjectKey))
       return unavailableAnalysisResponse(Boolean(requestedAttempt));
     return analysisJsonResponse({
-      hasData: Boolean(summary.dailyProduction.length || analysis.issues.length),
+      hasData: Boolean(summary.dailyProduction.length || summary.exportCoverage?.days.length || analysis.issues.length),
       // Transient attempt metadata is never written into the saved result or its
       // compact derivative. Keep the published run as the review/edit identity.
       ...(lastAttempt ? { processing: false, lastAttempt } : {}),
-      reason: summary.dailyProduction.length
+      reason: summary.dailyProduction.length || summary.exportCoverage?.days.length
         ? ""
         : "The latest import does not contain a mapped interval Energy or Active power signal for configured equipment. DC power is not AC production.",
       summary,
@@ -1880,8 +1941,9 @@ export async function POST(request: Request) {
       const equipment=await db.select().from(equipmentAssets).where(eq(equipmentAssets.siteId,siteId));
       const revision=await arrayModelRevision(equipment,site);
       const bucket=getBucketBinding();
-      const job=await restartJob(getDatabaseBinding(),await analysisJobKey(record.id,PARSER_VERSION,revision),siteId,record.id,
-        async attempt=>{await writeCheckpoint(bucket,`analysis/${siteId}/jobs/${attempt}/input.json`,{parserVersion:PARSER_VERSION,methodId:OUTAGE_METHOD_ID,record,equipment,site,modelRevision:revision,provenance:null});});
+      const identity=calculationIdentity(equipment);
+      const job=await restartJob(getDatabaseBinding(),await analysisJobKey(record.id,identity.parserVersion,revision),siteId,record.id,
+        async attempt=>{await writeCheckpoint(bucket,`analysis/${siteId}/jobs/${attempt}/input.json`,{...identity,record,equipment,site,modelRevision:revision,provenance:null});});
       return analysisJobResponse(job);
     }
     if (!siteId || !attemptId || !["cancel", "retry"].includes(action))

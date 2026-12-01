@@ -38,7 +38,7 @@ function nodes(tree){if(Array.isArray(tree))return tree.flatMap(nodes);return !t
 const html=tree=>renderToStaticMarkup(tree);
 const button=(tree,label)=>nodes(tree).find(n=>n.type==='button'&&html(n).includes(label));
 const field=(tree,label)=>nodes(tree).find(n=>['input','select'].includes(n.type)&&n.props['aria-label']===label);
-const source=(id,kind,measurement,unit='kWh')=>({id,kind,measurement,unit,sourceUnit:unit,aggregation:'SUM',deviceId:id,name:`Synthetic ${id}`,eligible:true,reason:null});
+const source=(id,kind,measurement,unit='kWh')=>({id,kind,measurement,unit,sourceUnit:unit,aggregation:'SUM',deviceId:kind.startsWith('meter-')?id.split(':')[1]||id:id,name:`Synthetic ${id}`,eligible:true,reason:null});
 const discovery={systemKey:'exact-system',systemName:'Synthetic system',timezone:'America/New_York',discoveredAt:'2026-11-18T12:00:00Z',metadataDigest:'synthetic-digest',sources:[source('simulation:expected','simulation','Expected Production'),source('irradiance:combined','irradiance','Irradiance','W/m²'),source('inverter:1:E_INT','inverter','Energy'),source('meter:2:M_E_INT_EXP','meter-export','Energy'),source('meter:2:M_E_INT_IMP','meter-import','Other')],poaSensors:[source('poa:5','poa','Irradiance','W/m²')],excludedMeters:[],warnings:[]};
 const mappings=discovery.sources.map((s,i)=>({sourceId:s.id,measurement:s.measurement,equipmentId:['@site','weather','inverter','meter','meter'][i]}));
 const settings={siteId:'site / exact',generation:3,systemKey:discovery.systemKey,authMode:'basic',hasCredentials:true,discovery,mappings,selectedPoaSourceId:null,ready:true,issues:[],updatedAt:'2026-11-18T12:00:00Z'};
@@ -91,10 +91,10 @@ test('bearer credentials use exact payload, clear after save and are never echoe
   assert.equal(h.state.apiKey,'');assert.equal(h.state.accessToken,'');assert.doesNotMatch(html(h.render({...props,activeTab:'setup'})),/synthetic-secret/);
 });
 
-test('mapping shows every source, fixed IMP Other and separate explicit nullable POA; validates actual handler',async()=>{
+test('mapping shows fixed meter directions and separate explicit nullable POA, preserving legacy saved mapping identity',async()=>{
   const calls=[],h=ui({}, {fetch:async(url,options={})=>{calls.push([url,options]);return Response.json({settings:{...settings,generation:4},jobs:[]});}});
   let tree=h.render({...props,activeTab:'mapping'}),markup=html(tree);
-  assert.match(markup,/meter:2:M_E_INT_IMP/);assert.match(markup,/Other/);assert.match(markup,/Partial|partial|Satellite|satellite/);
+  assert.match(markup,/meter:2:M_E_INT_IMP/);assert.match(markup,/Imported energy/);assert.match(markup,/Exported energy/);assert.match(markup,/Partial|partial|Satellite|satellite/);
   assert.equal(field(tree,'POA fallback source').props.value,'');
   await button(tree,'Save mappings').props.onClick();assert.equal(parse(calls[0][1]).selectedPoaSourceId,null);assert.equal(parse(calls[0][1]).mappings[4].measurement,'Other');
   const unsupported=ui({workspace:{settings:{...settings,discovery:{...discovery,sources:[...discovery.sources,{...source('unsupported','inverter','Energy'),eligible:false,reason:'Missing E_INT'}]}},jobs:[]}}, {fetch:async()=>{throw Error('Must not write');}});

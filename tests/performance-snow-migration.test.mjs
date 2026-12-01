@@ -17,6 +17,7 @@ const bindings={...modelCapacityBindings(),...time,...loadSource('app/meter-mapp
  ...loadSource('app/api/performance-summary/peer-comparison.ts',[],{...modelCapacityBindings(),...time}),
  ...loadSource('app/api/performance-summary/telemetry-events.ts',[],{...modelCapacityBindings(),...time})};
 const ingest=loadSource('app/performance-ingest.ts',[],{...time,...loadSource('app/telemetry-csv.ts',[],bindings)});
+const {branchMeterSources}=loadSource('app/api/performance-data/analysis.ts');
 const schema=loadSource('db/schema.ts',[],{sql,...sqliteCore});
 const plain=value=>JSON.parse(JSON.stringify(value));
 function comparableSummary(summary) {
@@ -47,7 +48,7 @@ for(const {timezone,date,timestamp} of [
   await orm.insert(schema.equipmentAssets).values(fixture.equipment.map(asset=>({...asset,siteId:'site'})));
   await orm.insert(schema.telemetryImports).values({...record,fileName:'retained.csv',fileSize:Buffer.byteLength(fixture.source),validRows:record.rowCount,detectedTypes:'[]'});
   await bucket.put(record.objectKey,fixture.source);
-  const service=loadSource('app/api/performance-data/service.ts',[],{...time,...ingest,
+  const service=loadSource('app/api/performance-data/service.ts',[],{...time,...ingest,branchMeterSources,
    ...loadSource('db/depot-performance-cleanup.ts'),getDatabaseBinding:()=>db,getBucketBinding:()=>bucket,getPerformanceStoreManager:()=>manager});
   const store=manager.site('site');
   const helpers=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store));

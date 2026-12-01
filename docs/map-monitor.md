@@ -45,6 +45,14 @@ The existing independent Hermes/Telegram cron may continue unchanged. Native Sol
 
 The read-only endpoint retains its existing contract and UI: Basic authentication, `private, no-store`, safe fixed reasons and no query-selected source. All configured map sites, colors, fields, navigation and electrical models remain unchanged.
 
+## ROC saved-status refresh
+
+While ROC is mounted and the browser tab is visible, it reads `GET /api/map-monitor` immediately and schedules another read 15 minutes (900,000 ms) after each read settles. Returning to a visible tab prompts an immediate read. Reads use `cache: 'no-store'`, are sequential, and have a 15-second deadline covering the response body. Hiding the tab, leaving ROC, changing the site configuration, or replacing a read with manual **Refresh** cancels the old timer/request; late responses cannot overwrite newer evidence. Hidden tabs do not poll. This browser cadence is separate from the unchanged native acquisition dispatch policy above.
+
+This only refreshes saved generation status, portfolio counters, markers and selected-site check details. It does **not** start VCOM acquisition, change the native scheduler, reload the page, recreate/recenter the map, or refetch equipment automatically. Search, region/status filters, panels and a still-visible selected site stay in place. If refreshed status excludes the selected site from the current filter, the existing clear-selection behavior applies without selecting a replacement. Manual **Refresh** remains available and retains its explicit saved-model refresh behavior.
+
+Timeout, transport and unavailable-source errors leave previously loaded evidence intact and are shown until a subsequent response replaces them; they never fabricate Offline or advance an actual-check timestamp. The next visible automatic read can recover without a click. Source-update time is not a new acquisition/check time. Charts retain their separate no-polling behavior.
+
 ## Exact identities
 
 Saved `vcom_site_settings.system_key` mappings win. Duplicate saved system keys fail closed for all affected map sites. For sites without a saved key, authenticated discovery may persist a link **only** when the exact case-sensitive name, explicit country and exact decimal latitude/longitude match uniquely on both sides. No fuzzy names, coordinate proximity, rounded coordinates, inferred keys or fallback to another site's saved key. Saved mapping edits immediately supersede automatic links; site fingerprint changes invalidate them. Successful complete rediscovery replaces stale automatic links.
@@ -75,6 +83,7 @@ Use Node 24; build this working copy before HTTP/full-suite tests:
 
 ```sh
 npm run build
+node --test tests/map*.test.mjs
 node --test tests/selfhost/native-vcom-monitor.test.mjs tests/selfhost/native-vcom-http.test.mjs
 npm test
 ```

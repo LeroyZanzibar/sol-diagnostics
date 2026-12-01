@@ -8,7 +8,7 @@ import {LocalDatabase} from '../../selfhost/storage.mjs';
 export const fixtureAuth={mode:'basic',apiKey:'synthetic-vcom-key-only',username:'synthetic-vcom-user-only',password:'synthetic-vcom-password-only'};
 export const fixtureLogin={username:'fixture',password:'synthetic-local-password-2026'};
 export const fixtureSiteId='cedar-creek-synthetic';
-export const fixtureMappings=[{sourceId:'simulation:expected',equipmentId:'@site',measurement:'Expected Production'},{sourceId:'irradiance:combined',equipmentId:'weather',measurement:'Irradiance'},...['101','102'].map((id,i)=>({sourceId:`inverter:${id}:E_INT`,equipmentId:`inv${i+1}`,measurement:'Energy'})),{sourceId:'meter:201:M_E_INT_EXP',equipmentId:'meter',measurement:'Energy'},{sourceId:'meter:201:M_E_INT_IMP',equipmentId:'meter',measurement:'Other'}];
+export const fixtureMappings=[{sourceId:'simulation:expected',equipmentId:'@site',measurement:'Expected Production'},{sourceId:'irradiance:combined',equipmentId:'weather',measurement:'Irradiance'},...['101','102'].map((id,i)=>({sourceId:`inverter:${id}:E_INT`,equipmentId:`inv${i+1}`,measurement:'Energy'})),{sourceId:'meter:201:M_E_INT_EXP',equipmentId:'meter',measurement:'Exported energy'},{sourceId:'meter:201:M_E_INT_IMP',equipmentId:'meter',measurement:'Imported energy'}];
 export function syntheticMetadata(){
  const base='/systems/TEST1',map={
   [base]:{data:{name:'Synthetic Cedar Creek Solar',timezone:{name:'UTC'}}},
