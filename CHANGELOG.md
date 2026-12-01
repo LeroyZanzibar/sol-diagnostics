@@ -1,6 +1,6 @@
 # Changelog
 
-## 2026.11.30.1 — pending publication
+## 2026.12.01.1 — pending publication
 
 - Automatically refresh saved ROC monitoring statuses every 15 minutes while the page is visible and promptly when returning to it, without reloading the page or triggering extra VCOM acquisition.
 - Preserve the map, camera, filters, panels and selected site during status updates. Keep manual Refresh, bounded requests and retained evidence during temporary errors.
