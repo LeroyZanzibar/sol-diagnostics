@@ -4,7 +4,9 @@
 
 - Automatically refresh saved ROC monitoring statuses every 15 minutes while the page is visible and promptly when returning to it, without reloading the page or triggering extra VCOM acquisition.
 - Preserve the map, camera, filters, panels and selected site during status updates. Keep manual Refresh, bounded requests and retained evidence during temporary errors.
-- Leave native monitoring schedules, stored data, chart refresh behavior and independent Telegram monitoring unchanged.
+- Leave native monitoring schedules, chart refresh behavior and independent Telegram monitoring unchanged.
+- Support multiple revenue-meter branches in one Array Model, with separate stored export and import readings. Use only export for Findings and loss estimates, compare it with one site-wide Expected Production series, and label incomplete coverage instead of counting unavailable export as loss.
+- Preserve existing single-meter calculations, stored readings and saved analyses. Verify historical branch attribution and block stale VCOM mappings rather than reassigning export to the wrong physical meter.
 
 ## 2026.11.29.2 — published November 29, 2026
 

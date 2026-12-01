@@ -18,6 +18,8 @@ import {useMaintenanceWindows} from "./MaintenanceWindows";
 import {maintenanceMatch} from "./review-groups";
 import {defaultConfidence,effectiveReviewStatus,matchesReviewFilter,reviewLossSummary,nextReviewFinding,type IssueReview,type ConfidenceDetail,type SavedIssueReview} from "./issue-review";
 import {analysisMethodLabel,appendReportMethodology,type ReportContext} from "./report-methodology";
+import {exportCoverageForPeriod,exportCoverageMetadata,exportCoverageRows} from "./api/performance-summary/export-coverage";
+import type {ExportCoverage} from "./api/performance-summary/multi-meter";
 import ReportingPeriod from "./ReportingPeriod";
 import IssueVisibilitySettings from "./IssueVisibilitySettings";
 import {defaultIssueVisibility,normalizeIssueVisibility,isIssueVisible,issueVisibilityOptions,type IssueVisibility} from "./issue-visibility";
@@ -124,10 +126,11 @@ type PerformanceData = {
   timezone?: string;
   summary: {
     timezone?: string;
+    exportCoverage?: ExportCoverage;
     dailyProduction: Array<{ date: string; energyKwh: number }>;
-    totalEnergyKwh: number;
+    totalEnergyKwh: number | null;
     latestDate: string;
-    latestDayEnergyKwh: number;
+    latestDayEnergyKwh: number | null;
     readingCount: number;
     source: "interval_energy" | "active_power" | "";
   };
@@ -580,6 +583,9 @@ export default function Home() {
   const hasFindingsData=!!performance?.hasData||manualIssues.length>0;
   const outageOnlyAnalysis=Number(performance?.methodology?.calculationVersion)>=29;
   const reportTimezone = performance?.timezone || performance?.timeZone || performance?.summary?.timezone || performance?.analysis?.timezone || issues[0]?.timezone || "Site local time";
+  const savedExportCoverage = performance?.summary?.exportCoverage;
+  const exportCoverage = useMemo(() => savedExportCoverage && freshnessMatches
+    ? exportCoverageForPeriod(savedExportCoverage, reportRange) : undefined, [savedExportCoverage, freshnessMatches, reportRange]);
   const freshnessIssues=useMemo(()=>issues.filter(issue=>issue.origin==='manual'||freshnessMatches),[issues,freshnessMatches]);
   const periodIssues = useMemo(() => freshnessIssues.flatMap(issue => {
     const clipped = clipIssueToReport(issue, reportRange);
@@ -594,7 +600,8 @@ export default function Home() {
   const hiddenIssues=reportingReady?periodIssues.filter(issue=>!isIssueVisible(issue,visibility)&&matchesAnalystFilter(issue)):[];
   const visibilityHidden={count:hiddenIssues.length,knownLossKwh:hiddenIssues.reduce((sum,issue)=>sum+(issue.lossUnknown?0:issue.estimatedLossKwh||0),0),unknownLossCount:hiddenIssues.filter(issue=>issue.lossUnknown||issue.estimatedLossKwh==null).length};
   const reviewTotals=reviewLossSummary(enabledPeriodIssues,reviews);
-  const reportContext:ReportContext={freshnessFilter,dataFreshness:freshness.assessment,freshnessReady,issueVisibility:visibility,visibilityHidden,maintenanceWindows:maintenance.windows,maintenanceRetrievedAt:maintenance.retrievedAt,maintenanceError:maintenance.error,methodology:performance?.methodology,analysisId:analysisRunId,reviewFilter,reviews,reviewRetrievedAt:reviewsReady?(reviewsRetrievedAt||manualState.retrievedAt||""):"",reviewTotals:reportingReady?reviewTotals:undefined,excludedIssues:reportingReady?enabledPeriodIssues.filter(i=>reviewStatus(i)==="Dismissed"):[],filters:{...filters,reportRange,sort,columnOrder:issueColumns.map(c=>c.id),lossThreshold:outageOnlyAnalysis?performance?.analysis.issueLossThresholdKwh:undefined,issueVisibility:visibility},issues:reportIssues};
+  const methodology = performance?.methodology;
+  const reportContext:ReportContext={freshnessFilter,dataFreshness:freshness.assessment,freshnessReady,issueVisibility:visibility,visibilityHidden,maintenanceWindows:maintenance.windows,maintenanceRetrievedAt:maintenance.retrievedAt,maintenanceError:maintenance.error,methodology:exportCoverage&&methodology?{...methodology,'Export coverage for reporting period':exportCoverageMetadata(exportCoverage)}:methodology,analysisId:analysisRunId,reviewFilter,reviews,reviewRetrievedAt:reviewsReady?(reviewsRetrievedAt||manualState.retrievedAt||""):"",reviewTotals:reportingReady?reviewTotals:undefined,excludedIssues:reportingReady?enabledPeriodIssues.filter(i=>reviewStatus(i)==="Dismissed"):[],filters:{...filters,reportRange,sort,columnOrder:issueColumns.map(c=>c.id),lossThreshold:outageOnlyAnalysis?performance?.analysis.issueLossThresholdKwh:undefined,issueVisibility:visibility},issues:reportIssues};
   const visibleIssues = useMemo(
     () =>
       reportIssues
@@ -1297,6 +1304,11 @@ export default function Home() {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Findings");
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([["Reporting from", reportRange.from || "All dates"], ["Reporting through (inclusive)", reportRange.through || "All dates"], ["Timezone", reportTimezone], ["Allocation", "Overlapping events; interval losses within the selected dates. Unknown allocations are excluded from quantified totals."]]), "Reporting period");
+    if (exportCoverage) {
+      const coverageSheet = XLSX.utils.aoa_to_sheet(exportCoverageRows(exportCoverage, reportTimezone));
+      coverageSheet['!cols'] = [{wch:22}, ...Array.from({length:10}, () => ({wch:29}))];
+      XLSX.utils.book_append_sheet(workbook, coverageSheet, 'Export coverage');
+    }
     appendReportMethodology(workbook,{...reportContext,issues:visibleIssues});
     const siteName =
       (activeSite?.name || "site")
@@ -1410,6 +1422,22 @@ export default function Home() {
     {reportingReady?<p className="review-loss-treatment">Reporting period, enabled issue types and data freshness filter, before table filters: <strong>{formatKwh(reviewTotals.adjusted)} after review</strong> · {formatKwh(reviewTotals.dismissed)} dismissed · {formatKwh(reviewTotals.detected)} originally detected. Included provisional loss: {formatKwh(reviewTotals.provisional)} (unreviewed or needs review). Resolved issues retain their historical loss.{(reviewFilter==="All findings"||reviewFilter==="Dismissed")&&<strong> Audit view: displayed losses include dismissed findings.</strong>}</p>:<p className="review-loss-treatment" role="status">{!freshnessReady?'Assessing data freshness before showing filtered totals…':!userSettingsReady?'Saved issue visibility preferences must load before findings and exports are available.':reviewError?`Reviews unavailable: ${reviewError}. Review-adjusted totals and exports are unavailable until reviews load.`:"Loading analyst decisions before showing reported losses…"}</p>}
     {view!=='issues'&&reportingReady&&hiddenTypeCount>0&&<div className="issue-visibility-notice" role="status"><p><strong>{visibilityHidden.count.toLocaleString()} findings hidden · {formatKwh(visibilityHidden.knownLossKwh)} known loss</strong>{visibilityHidden.unknownLossCount>0&&` · ${visibilityHidden.unknownLossCount} with unknown loss`}. Within the reporting period, data freshness and analyst review filters, before table filters. Hidden findings remain in the analysis.</p></div>}
   </div>;
+  const exportCoverageNote = exportCoverage && (() => {
+    const c = exportCoverage.totals;
+    const n = (value: number) => value.toLocaleString();
+    const available = c.completeMeasuredIntervals || c.completeEstimatedIntervals || c.partialIntervals;
+    const partial = !!(c.partialIntervals || c.unknownIntervals);
+    return <details className="review-loss-treatment">
+      <summary><strong>Export coverage: {exportCoverage.meterCount} revenue meters</strong>{exportCoverage.days.length > 0 &&
+        <> · {available ? `${formatEnergy(c.knownExportKwh)} ${partial ? 'known export subtotal (incomplete)' : c.completeEstimatedIntervals ? 'export (includes estimates)' : 'measured export'}` : 'Export unknown'}</>}</summary>
+      {exportCoverage.days.length ? <>
+        <p>{n(c.completeMeasuredIntervals)} complete measured · {n(c.completeEstimatedIntervals)} complete with estimates · {n(c.partialIntervals)} partial · {n(c.unknownIntervals)} unknown ({exportCoverage.intervalMinutes}-minute intervals).</p>
+        {!!available && <p>Export includes {formatEnergy(c.measuredExportKwh)} measured and {formatEnergy(c.estimatedExportKwh)} estimated from branch inverters.</p>}
+        <p>{c.comparableIntervals ? <>{formatEnergy(c.comparableActualKwh)} actual vs. {formatEnergy(c.comparableExpectedKwh)} expected on {n(c.comparableIntervals)} matching complete intervals. This comparison is not the reported outage loss.</> : 'No complete export intervals have matching site expectations.'}</p>
+      </> : <p>No analyzed intervals in the selected dates.</p>}
+      <small>Coverage describes the saved analysis for the selected dates, not the filtered list of findings. Missing export is not counted as zero.</small>
+    </details>;
+  })();
   function selectFindings(ids:string[],checked:boolean){
     if(selectedRunId||!reviewsReady)return;
     const allowed=new Set(visibleIssues.filter(i=>i.origin!=='manual').map(i=>i.id));
@@ -1651,6 +1679,7 @@ export default function Home() {
               </span>
             </div>
 
+            {exportCoverageNote}
             <section
               className="metric-grid issue-metrics"
               aria-label="Issue analysis summary"
@@ -1963,7 +1992,7 @@ export default function Home() {
             issues={reportIssues}
             reportRange={reportRange}
             timezone={reportTimezone}
-            reportingPeriod={<><ReportingPeriod range={reportRange} onChange={setReportRange} timezone={reportTimezone} />{reviewControls}</>}
+            reportingPeriod={<><ReportingPeriod range={reportRange} onChange={setReportRange} timezone={reportTimezone} />{reviewControls}{exportCoverageNote}</>}
             siteName={activeSite?.name || "Site"}
             onBack={() => goTo("issues")}
           />

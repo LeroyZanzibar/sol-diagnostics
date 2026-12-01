@@ -101,6 +101,11 @@ export function createVcomClient(options: {
   minSpacingMs?: number;
 }): VcomClient;
 export function discoverVcom(options: { client: VcomClient; systemKey: string; signal?: AbortSignal }): Promise<VcomDiscovery>;
+export function vcomBranchMeterBindings(options: {
+  discovery: VcomDiscovery;
+  mappings: readonly VcomMapping[];
+  equipment: readonly IngestEquipment[];
+}): { issues: string[]; exports: [equipmentId: string, deviceId: string][] };
 export function validateVcomMappings(options: {
   discovery: VcomDiscovery | null;
   mappings: readonly VcomMapping[];

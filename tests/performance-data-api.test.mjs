@@ -10,11 +10,12 @@ import {PerformanceStoreManager} from '../selfhost/performance-store.mjs';
 import {createHash,webcrypto} from 'node:crypto';
 const time=loadSource('app/telemetry-time.ts'),csv=loadSource('app/telemetry-csv.ts',[],{...modelCapacityBindings(),...time});
 const ingest=loadSource('app/performance-ingest.ts',[],{...time,...csv});
+const {branchMeterSources}=loadSource('app/api/performance-data/analysis.ts');
 async function fixture(t,overrides={}){
  const root=mkdtempSync(join(tmpdir(),'sol-ingest-api-')),db=new LocalDatabase(join(root,'shared.sqlite'),'drizzle'),bucket=new LocalBucket(db,join(root,'objects')),manager=new PerformanceStoreManager(join(root,'performance'));
  t.after(()=>{manager.close();db.close();rmSync(root,{recursive:true,force:true});});
  db.sqlite.exec("INSERT INTO site_settings(id,name) VALUES ('site','Synthetic site'),('other','Other site'); INSERT INTO equipment_assets(id,site_id,type,name,external_id) VALUES ('meter','site','revenue_meter','Meter','MTR'),('inv','site','inverter','Inverter','INV'),('meter2','site','revenue_meter','Second meter','MTR2'),('other-meter','other','revenue_meter','Other meter','OTHER');");
- const bindings={...ingest,...time,getDatabaseBinding:()=>db,getBucketBinding:()=>bucket,getPerformanceStoreManager:()=>manager,depotCleanupInProgress:async()=>false,...overrides};
+ const bindings={...ingest,...time,branchMeterSources,getDatabaseBinding:()=>db,getBucketBinding:()=>bucket,getPerformanceStoreManager:()=>manager,depotCleanupInProgress:async()=>false,...overrides};
  const service=loadSource('app/api/performance-data/service.ts',[],bindings),route=loadSource('app/api/performance-data/route.ts',[],{...bindings,...service});
  const shared=loadSource('app/api/telemetry-imports/shared.ts',[],{...bindings,...service});
  const uploadRoute=loadSource('app/api/telemetry-imports/route.ts',[],{...bindings,...service,...shared,TransformStream});
@@ -28,6 +29,33 @@ async function fixture(t,overrides={}){
 }
 const r=(timestamp,value,extra={})=>({timestamp,equipmentId:'meter',measurement:'Energy',value,...extra});
 const t0='2026-01-01T00:00:00Z',t1='2026-01-01T01:00:00Z';
+test('missing or ambiguous physical IDs cannot acquire branch proof; retained node-only attestations are untrusted',async t=>{
+ const f=await fixture(t),store=f.manager.site('site');
+ const reading=r(t0,5),second=r(t0,6,{equipmentId:'meter2'}),payload={branchExportMeterSources:[['meter','MTR'],['meter2','MTR']],branchExportMeterIds:['meter','meter2']};
+ // Legacy or otherwise inconsistent model rows can exist in storage even
+ // though the current equipment editor rejects or adjusts these inputs.
+ f.db.sqlite.exec("UPDATE equipment_assets SET external_id='MTR' WHERE id='meter2'");
+ const ambiguous=(await f.preview([reading,second],payload)).preview;
+ assert.equal(ambiguous.metadata.branchExportMeterSources,undefined);
+ await f.commit(ambiguous);
+ f.db.sqlite.exec("UPDATE equipment_assets SET external_id='' WHERE id='meter'; UPDATE equipment_assets SET external_id='MTR2' WHERE id='meter2'");
+ const missing=(await f.preview([reading,second],payload)).preview;
+ assert.deepEqual(missing.metadata.branchExportMeterSources,[['meter2','MTR2']]);
+ await f.commit(missing,true);
+ const firstMeta=store.imports().find(x=>x.revision===1).metadata;
+ // Simulate the previous, unshipped node-only metadata persisted by a stage.
+ const sqlite=new DatabaseSync(join(f.root,'performance',`${createHash('sha256').update('site').digest('hex')}.sqlite`));
+ try{sqlite.prepare('UPDATE imports SET metadata_json=? WHERE revision=1').run(JSON.stringify({...firstMeta,branchExportMeterIds:['meter','meter2']}));}
+ finally{sqlite.close();}
+ f.db.sqlite.exec("UPDATE equipment_assets SET external_id='MTR' WHERE id='meter'");
+ const {equipment}=await f.service.loadPerformanceContext('site');
+ const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...time,...csv,getPerformanceStoreManager:()=>f.manager,optionalPerformanceStoreManager:()=>f.manager});
+ const projection=async revision=>new Response(analysis.canonicalAnalysisCsv(analysis.performanceAnalysisInput('site',revision),equipment)).text();
+ assert.match(await projection(2),/"meter2","Energy","6"/);
+ assert.doesNotMatch(await projection(2),/"meter","Energy","5"/);
+ assert.doesNotMatch(await projection(1),/"Energy"/,'node-only attestations cannot be inferred as physical even when IDs are now unique');
+ assert.deepEqual([...store.rows()].map(x=>x.value),[5,6]);
+});
 test('API previews never modify canonical data; partial approved commit preserves omitted rows/channels and blanks',async t=>{
  const f=await fixture(t),initial=(await f.preview([r(t0,1),r(t1,2),r(t0,3,{equipmentId:'inv'})])).preview;
  assert.equal((await f.get()).dataset.revision,0);assert.equal([...f.manager.site('site').rows()].length,0);
@@ -71,8 +99,8 @@ test('CSV validation is advisory, partial equipment accepted, source bytes retai
  assert.equal(f.manager.site('site').describe().revision,1);assert.equal(await(await f.bucket.get(p.metadata.originalObjectKey)).text(),text);
 });
 test('legacy migration is explicit and replay-safe and preserves original bytes, analyses and reviews',async t=>{
- const f=await fixture(t),text='time,energy\n2026-01-01T00:00Z,1\n2026-01-01T01:00Z,2',key='mapped/site/retained.csv';await f.bucket.put(key,text);
- f.db.sqlite.prepare('INSERT INTO telemetry_imports(id,site_id,file_name,object_key,file_size,row_count,valid_rows,timezone,mapping,detected_types,validation) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run('old','site','retained.csv',key,Buffer.byteLength(text),2,2,'UTC',JSON.stringify({roles:{timestamp:'time'},equipment:{signals:[{column:'energy',equipmentId:'meter',measurement:'Energy'}]}}),'[]',JSON.stringify({timestampConvention:'end',intervalMinutes:60}));
+ const f=await fixture(t),label='Site combined export energy (kWh)',text=`time,${label}\n2026-01-01T00:00Z,1\n2026-01-01T01:00Z,2`,key='mapped/site/retained.csv';await f.bucket.put(key,text);
+ f.db.sqlite.prepare('INSERT INTO telemetry_imports(id,site_id,file_name,object_key,file_size,row_count,valid_rows,timezone,mapping,detected_types,validation) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run('old','site','retained.csv',key,Buffer.byteLength(text),2,2,'UTC',JSON.stringify({roles:{timestamp:'time'},equipment:{signals:[{column:label,equipmentId:'meter',measurement:'Energy'}]}}),'[]',JSON.stringify({timestampConvention:'end',intervalMinutes:60}));
  f.db.sqlite.exec("INSERT INTO analysis_runs(id,site_id,import_id,parser_version,model_revision,analysis_object_key) VALUES ('old-run','site','old',28,'old-model','analysis/site/old.json'); INSERT INTO issue_event_reviews(id,site_id,event_key,version,state,updated_at) VALUES ('review-id','site','review',1,'{}','now');");
  await f.bucket.put('analysis/site/old.json','retained analysis');
  const snapshot=()=>JSON.stringify({imports:f.db.sqlite.prepare('SELECT * FROM telemetry_imports').all(),runs:f.db.sqlite.prepare('SELECT * FROM analysis_runs').all(),reviews:f.db.sqlite.prepare('SELECT * FROM issue_event_reviews').all()});const before=snapshot();
@@ -81,17 +109,64 @@ test('legacy migration is explicit and replay-safe and preserves original bytes,
  const [first,second]=await Promise.all([f.send({action:'previewLegacy',siteId:'site'}),f.send({action:'previewLegacy',siteId:'site'})]);const a=first.preview,b=second.preview;
  assert.equal(a.stageId,b.stageId);assert.equal(a.metadata.source,'migration');assert.equal(a.metadata.sourceImportId,'old');assert.equal((await f.get()).dataset.revision,0);
  await f.commit(a);await f.commit(a);assert.equal((await f.get()).requiresMigration,false);assert.equal((await f.get()).dataset.revision,1);
+ const store=f.manager.site('site');
+ assert.deepEqual([...store.rows()].map(r=>[r.timestamp,r.value]),[['2025-12-31T23:00:00.000Z',1],['2026-01-01T00:00:00.000Z',2]]);
+ assert.ok([...store.reportingRows()].every(r=>r.owner.metadata.branchExportMeterSources===undefined));
+ const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...time,...csv,getPerformanceStoreManager:()=>f.manager,optionalPerformanceStoreManager:()=>f.manager});
+ const {equipment}=await f.service.loadPerformanceContext('site');
+ const projected=await new Response(analysis.canonicalAnalysisCsv(analysis.performanceAnalysisInput('site'),equipment)).text();
+ assert.equal(projected,'Timestamp,Equipment,Measurement,Value,Unit,Expected Production\n');
  assert.equal((await f.send({action:'previewLegacy',siteId:'site'})).preview.stageId,a.stageId);
  assert.equal(snapshot(),before);assert.equal(await(await f.bucket.get(key)).text(),text);assert.equal(await(await f.bucket.get('analysis/site/old.json')).text(),'retained analysis');
 });
 
 const csvMeta=(text,patch={})=>({siteId:'site',fileName:'partial.csv',fileSize:Buffer.byteLength(text),timezone:'UTC',mapping:{timestamp:'time'},equipmentMapping:{signals:[{column:'energy',equipmentId:'meter',measurement:'Energy'}]},detectedTypes:[],validation:{errors:0,timestampConvention:'start'},...patch});
-test('explicit channel IDs stay distinct in the real staged store and API',async t=>{
- const f=await fixture(t),p=(await f.preview([r(t0,1,{channelId:'export'}),r(t0,2,{channelId:'import'})])).preview;
+test('explicit channel IDs for non-meters stay distinct in the real staged store and API',async t=>{
+ const f=await fixture(t),ir=(value,channelId)=>r(t0,value,{equipmentId:'inv',channelId}),p=(await f.preview([ir(1,'primary'),ir(2,'alternative')])).preview;
  assert.equal(p.channelCount,2);await f.commit(p);
  const rows=[...f.manager.site('site').rows()];assert.equal(rows.length,2);assert.notEqual(rows[0].channel.id,rows[1].channel.id);
- const correction=(await f.preview([r(t0,3,{channelId:'export'})])).preview;await f.commit(correction,true);
+ const correction=(await f.preview([ir(3,'primary')])).preview;await f.commit(correction,true);
  assert.deepEqual([...f.manager.site('site').rows()].map(x=>x.value).sort(),[2,3]);
+});
+test('meter directions merge independently across API and CSV, survive reopen, and leave analysis inputs current',async t=>{
+ const f=await fixture(t),store=f.manager.site('site');
+ const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...time,getPerformanceStoreManager:()=>f.manager,optionalPerformanceStoreManager:()=>f.manager});
+ const {equipment}=await f.service.loadPerformanceContext('site');
+ const legacy=(await f.preview([r(t0,5),r(t1,null),r(t0,6,{equipmentId:'meter2'}),r(t0,-77,{measurement:'Other',unit:'kWh'}),r(t0,20,{equipmentId:'@site',measurement:'Expected Production'})])).preview;
+ await f.commit(legacy);
+ const previous=analysis.performanceAnalysisInput('site'),p=analysis.captureAnalysisProvenance('retained-analysis',previous,equipment);
+ const analysisCsv=async record=>new Response(analysis.canonicalAnalysisCsv(record,equipment)).text();
+ const before=await analysisCsv(previous);
+ const text='time,device,metric,value,unit\n2026-01-01T00:00Z,MTR,M_E_INT_IMP,-4000,Wh\n2026-01-01T01:00Z,MTR,Imported energy,0,kWh\n2026-01-02T00:00Z,MTR2,M_E_INT_IMP,2,kWh';
+ const preview=await f.shared.retainImport(csvMeta(text,{mapping:{timestamp:'time',equipment:'device',measurement:'metric',value:'value',unit:'unit'},equipmentMapping:{signals:[]}}),new Response(text).body,['time','device','metric','value','unit']);
+ assert.equal(preview.counts.added,3);assert.equal(preview.counts.overlapping,0);await f.commit(preview);
+ assert.equal(await analysisCsv(analysis.performanceAnalysisInput('site')),before);
+ const next=analysis.captureAnalysisProvenance('new-analysis',analysis.performanceAnalysisInput('site'),equipment);
+ assert.deepEqual(JSON.parse(JSON.stringify(next.scopes)),JSON.parse(JSON.stringify(p.scopes)));assert.deepEqual([...next.hashes],[...p.hashes]);
+ assert.equal(analysis.assessAnalysisFreshness('site','retained-analysis').status,'current');
+ const changedImport=(await f.preview([r(t0,-7,{measurement:'M_E_INT_IMP'})])).preview;
+ assert.equal(changedImport.counts.changed,1);await f.commit(changedImport,true);
+ assert.equal(await analysisCsv(analysis.performanceAnalysisInput('site')),before);
+ assert.equal(analysis.assessAnalysisFreshness('site','retained-analysis').status,'current');
+ const conflict=await f.send({action:'preview',siteId:'site',timezone:'UTC',timestampConvention:'start',intervalMinutes:60,readings:[r(t1,9,{measurement:'Exported energy',channelId:'second-export'})]},409);
+ assert.match(conflict.error,/existing interval export/);
+ const alias=(await f.preview([r(t0,5000,{measurement:'M_E_INT_EXP',unit:'Wh'}),r(t1,null,{measurement:'Imported energy'})])).preview;
+ assert.equal(alias.counts.overlapping,2);assert.equal(alias.counts.blankPreserved,1);await f.commit(alias,true);
+ assert.equal(await analysisCsv(analysis.performanceAnalysisInput('site')),before);
+ const exportRoute=loadSource('app/api/performance-data/export/route.ts',[],f.service);
+ const download=await exportRoute.GET(new Request('http://local/api/performance-data/export?siteId=site'));
+ assert.equal(download.status,200);
+ assert.match(await download.text(),/^2026-01-01T00:00:00\.000Z,meter,Imported energy,-7,kWh,/m);
+ assert.equal(store.describe().revision,4);
+ f.manager.close();const reopened=new PerformanceStoreManager(join(f.root,'performance'));
+ try {
+  const saved=reopened.site('site');
+  assert.equal(saved.describe().revision,4);assert.deepEqual([...saved.rows()].filter(x=>x.channel.measurement==='Imported energy').map(x=>[x.channel.equipmentId,x.channel.unit,x.value]),[['meter','kWh',-7],['meter','kWh',0],['meter2','kWh',2]]);
+  assert.equal([...saved.rows(2)].find(x=>x.channel.measurement==='Imported energy'&&x.timestamp.startsWith('2026-01-01T00')).value,-4);
+  assert.equal([...saved.rows()].find(x=>x.channel.measurement==='Other').value,-77);
+  assert.equal([...saved.rows()].find(x=>x.timestamp.startsWith('2026-01-01T01')&&x.channel.measurement==='Energy').value,null);
+  assert.equal([...saved.rows(1)].filter(x=>x.channel.measurement==='Imported energy').length,0);assert.deepEqual([...saved.analysis('retained-analysis').hashes],[...p.hashes]);
+ } finally { reopened.close(); }
 });
 test('CSV overlaps require approval; one-row correction uses stored cadence and cancel never deletes sources',async t=>{
  const f=await fixture(t);await f.commit((await f.preview([r(t0,1),r(t1,2)])).preview);

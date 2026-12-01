@@ -16,13 +16,15 @@ export function versionedStore(initial, timezone = 'UTC') {
       return {siteId:'site',revision:n,revisionId:`site:revision:${n}`,timezone,intervalMinutes:60,timestampStart:timestamps[0]||null,timestampEnd:timestamps.at(-1)||null,timestampCount:timestamps.length,readingCount:rows.length,channelCount:new Set(rows.map(r=>r.channel.id)).size,createdAt:'2026-06-01T00:00:00Z',updatedAt:`2026-06-0${n}T00:00:00Z`};
     },
     *rows(n = revision, scope) { calls.push(['rows',n,plain(scope||{})]); for(const r of versions.get(n)) if(!scope || r.timestamp>=scope.start && r.timestamp<=scope.end && (!scope.equipmentIds || scope.equipmentIds.includes(r.channel.equipmentId)) && (!scope.measurements || scope.measurements.includes(r.channel.measurement))) yield plain(r); },
+    *reportingRows(n = revision, scope) { for(const row of store.rows(n,scope)) yield {...row,owner:{revision:n,stageId:'fixture',metadata:{}}}; },
     fingerprint(n, scope) { calls.push(['fingerprint',n,plain(scope)]); return createHash('sha256').update(JSON.stringify([...store.rows(n,scope)].sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))))).digest('hex'); },
     analysis(id) { return analyses.has(id) ? plain(analyses.get(id)) : null; },
     recordAnalysis(id, provenance) { if(analyses.has(id)) assert.deepEqual(plain(provenance),analyses.get(id)); else analyses.set(id,plain(provenance)); },
   };
   return store;
 }
-export const performanceBindings = store => ({...time,optionalPerformanceStoreManager:()=>store ? {site:id=>{assert.equal(id,'site');return store;}} : undefined,getPerformanceStoreManager:()=>({site:()=>store})});
+const csvBindings = loadSource('app/telemetry-csv.ts',[],time);
+export const performanceBindings = store => ({...time,...csvBindings,optionalPerformanceStoreManager:()=>store ? {site:id=>{assert.equal(id,'site');return store;}} : undefined,getPerformanceStoreManager:()=>({site:()=>store})});
 
 // Exercise the production CSV normalizer, summary parser and detector with the
 // same synthetic source, rather than assembling a parallel summary algorithm.

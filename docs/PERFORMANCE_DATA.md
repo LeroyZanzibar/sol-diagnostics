@@ -49,6 +49,12 @@ A retained single-file dataset is not discarded or silently replaced. Where a si
 
 Migration cannot reconstruct older source files that a previous application version already deleted. Invalid or ambiguous legacy data must be corrected rather than silently coerced into a different dataset.
 
+### Historical export after adding a revenue meter
+
+A legacy whole-site CSV may have been saved under the site's former single meter. That destination is not proof that the value came from the same physical branch. In a new multi-meter analysis, export without branch attribution stays unknown (or is estimated only when that branch's own telemetry supports it). The source file, canonical values and previously saved results are not rewritten. Single-meter analysis keeps its existing behavior.
+
+To restore measured branch coverage, verify each physical meter's interval export, map the real branch series to its configured revenue meter, and preview and approve the overlaps. Reuse the existing canonical export channel for that meter. The import records the array node and its unique physical meter ID together. A display rename does not break that attribution. Replacing the physical ID on a node does not carry the old meter's measurements into a new analysis; there is no effective-dated meter history. Only supplied nonblank cells establish new attribution, including an explicitly approved identical value or measured zero. A blank preserves both the old value and its attribution; a correction for one date does not establish ownership on other dates. Run a new analysis after the import.
+
 Before an authorized deployment/migration, take a recoverable full-app-data backup and verify restoration. Include the shared database, all per-site performance databases, their required SQLite state and object files together. For the standalone edition, the existing stopped-app whole-data backup/restore workflow covers the new directory. For Umbrel-managed installations, use the store's documented backup route; do not run standalone scripts against the live Umbrel volume.
 
 ## Analyses and freshness
@@ -69,7 +75,7 @@ The dependency domain includes supported POA/GHI irradiance and site-level expec
 - **Based on older data:** relevant inputs in that domain differ. All findings from that analysis can receive this flag; some may remain unchanged after reanalysis.
 - **Freshness unknown:** the old analysis lacks sufficient provenance or comparison inputs are unavailable. Unknown is never presented as current.
 
-Identical reuploads and unrelated additions outside the fixed input domain do not by themselves make an analysis older. Freshness is separate from analyst confirmation/dismissal and issue resolution. A completed historical run may be based on current data without being the site's currently published run, and vice versa.
+Identical reuploads and unrelated additions outside the fixed input domain do not by themselves make an analysis older. An approved identical-value write can make a multi-meter analysis older if it establishes branch attribution for a previously unproven value inside that run's input domain. Freshness is separate from analyst confirmation/dismissal and issue resolution. A completed historical run may be based on current data without being the site's currently published run, and vice versa.
 
 Findings, Summaries and Timeline share the Data freshness filter: All items, Current data only, Based on older data. Unknown findings remain visible in All items. Filtering is applied before aggregation/grouping and reflected in supported exports. Historical analysis results remain unchanged by filtering.
 

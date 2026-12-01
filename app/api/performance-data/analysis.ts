@@ -1,16 +1,20 @@
-import { getPerformanceStoreManager, optionalPerformanceStoreManager, type PerformanceAnalysisProvenance, type PerformanceInputScope, type PerformanceReading } from "../../../db/performance-store";
+import { createHash } from "node:crypto";
+import { getPerformanceStoreManager, optionalPerformanceStoreManager, type PerformanceAnalysisProvenance, type PerformanceInputScope, type PerformanceReading, type SitePerformanceStore } from "../../../db/performance-store";
 import type { telemetryImports } from "../../../db/schema";
 import { localDate } from "../../telemetry-time";
+import { meterEnergyDirection, siteAggregateEnergyLabel } from "../../telemetry-csv";
 
 type InputRecord = typeof telemetryImports.$inferSelect;
-type Asset = { id: string; type: string; name: string };
+type Asset = { id: string; type: string; name: string; externalId?: string };
+// Meter export keeps the legacy Energy identity. Imported energy is retained
+// in the dataset and CSV export, never in analysis or its dependency hashes.
 const measurements = ["Active power", "Energy", "Expected Production", "Irradiance", "POA irradiance", "GHI irradiance"];
 const snowMeasurements = ["Other", "Snow code", "Status"];
 const snowIds = (equipment: Asset[]) => equipment.filter(a => a.type === "weather_sensor" && a.name.trim().toLowerCase() === "snow sensor").map(a => a.id).sort();
 // Storage may canonicalize object key order; compare contract values, not JSON
 // property insertion order, when verifying a retained checkpoint.
 const provenanceIdentity = (p: PerformanceAnalysisProvenance) => JSON.stringify([p.version,p.siteId,p.revision,p.revisionId,p.dependencyScope,
-  p.scopes.map(scope=>[scope.start,scope.end,scope.equipmentIds,scope.measurements]),p.hashes]);
+  p.scopes.map(scope=>[scope.start,scope.end,scope.equipmentIds,scope.measurements,scope.branchExport?.version,scope.branchExport?.meters]),p.hashes]);
 
 /** A revision ID, not an upload ID, is the cache/job identity after migration. */
 export function performanceAnalysisInput(siteId: string, revision?: number): InputRecord | undefined {
@@ -39,14 +43,75 @@ export function analysisInputRevision(record: Pick<InputRecord, "validation">): 
 function inputScopes(record: InputRecord, equipment: Asset[]): PerformanceInputScope[] {
   if (!record.timestampStart || !record.timestampEnd) throw new Error("The saved performance dataset has no input range.");
   const snow = snowIds(equipment), excluded = new Set(snow);
+  const meters = [...branchMeterSources(equipment)];
   const range = { start: record.timestampStart, end: record.timestampEnd };
   return [
-    { ...range, equipmentIds: [...new Set(["@site", ...equipment.filter(a => !excluded.has(a.id)).map(a => a.id)])].sort(), measurements: [...measurements] },
+    { ...range, equipmentIds: [...new Set(["@site", ...equipment.filter(a => !excluded.has(a.id)).map(a => a.id)])].sort(), measurements: [...measurements],
+      ...(meters.length > 1 ? {branchExport: {version: 1, meters}} : {}) },
     ...(snow.length ? [{ ...range, equipmentIds: snow, measurements: [...snowMeasurements] }] : []),
   ];
 }
-function consumes(row: PerformanceReading, scope: PerformanceInputScope) {
-  return row.timestamp >= scope.start && row.timestamp <= scope.end && scope.equipmentIds!.includes(row.channel.equipmentId) && scope.measurements!.includes(row.channel.measurement);
+export function branchMeterSources(equipment: (Pick<Asset, "id" | "externalId"> & { type?: string })[]): Map<string, string> {
+  const meters = equipment.filter(asset => asset.type === "revenue_meter").sort((a,b) => a.id.localeCompare(b.id));
+  const counts = new Map<string, number>();
+  for (const meter of meters) if (meter.externalId?.trim()) counts.set(meter.externalId, (counts.get(meter.externalId) || 0) + 1);
+  return new Map(meters.map(meter => [meter.id, meter.externalId && counts.get(meter.externalId) === 1 ? meter.externalId : ""]));
+}
+export function explicitPhysicalMeterExport(source: string | undefined, meterId: string, physicalId: string) {
+  // A source ID must independently bind direction and a unique physical meter;
+  // neither a destination ID nor arbitrary descriptive text can do that.
+  return !!physicalId && source !== meterId && source === `meter:${physicalId}:M_E_INT_EXP`;
+}
+function explicitChannelSource({id,equipmentId,measurement}: PerformanceReading["channel"]) {
+  try {
+    const key = JSON.parse(id);
+    if (Array.isArray(key) && key[0] === equipmentId && key[1] === measurement) return typeof key[2] === "string" ? key[2] : undefined;
+  } catch { /* A retained plain channel ID may name an explicit source. */ }
+  return id;
+}
+
+/** The same bounded projection supplies the parser, range and semantic hash. */
+function* projectedRows(store: SitePerformanceStore, revision: number, scope: PerformanceInputScope): Generator<PerformanceReading | undefined> {
+  if (!scope.branchExport) { yield* store.rows(revision, scope); return; }
+  if (scope.branchExport.version !== 1) throw new Error("Unknown saved branch export projection.");
+  const meters = new Map(scope.branchExport.meters);
+  const pending = new Map<string, {row: PerformanceReading; validCount: number}>();
+  let timestamp: string | undefined;
+  function* flush() {
+    for (const {row, validCount} of pending.values()) yield validCount === 1 ? row : {...row, value:null};
+    pending.clear();
+  }
+  for (const row of store.reportingRows(revision, scope)) {
+    if (timestamp !== row.timestamp) { yield* flush(); timestamp = row.timestamp; }
+    const meterId = row.channel.equipmentId, physicalId = meters.get(meterId);
+    if (physicalId === undefined || row.channel.measurement !== "Energy" && row.channel.measurement !== "Active power") { yield row; continue; }
+    const source = explicitChannelSource(row.channel);
+    const explicit = explicitPhysicalMeterExport(source, meterId, physicalId);
+    const direction = source && source !== meterId && source !== physicalId && meterEnergyDirection(source);
+    const rejected = source && source !== meterId && source !== physicalId && (direction === "import" || direction === "ambiguous" || siteAggregateEnergyLabel(source) || /^meter:.*:M_E_INT_EXP$/.test(source));
+    const proof = row.owner.metadata.branchExportMeterSources;
+    // The node can be reused for a different device. Older node-only evidence
+    // cannot bind a physical source, and is never consulted for measurement.
+    const matchesOwner = !!physicalId && Array.isArray(proof) && proof.some(pair =>
+      Array.isArray(pair) && pair.length === 2 && pair[0] === meterId && pair[1] === physicalId);
+    if (row.channel.measurement === "Energy" && (explicit || !rejected && matchesOwner)) {
+      const valid = typeof row.value === "number" && Number.isFinite(row.value) && row.value >= 0;
+      const saved = pending.get(meterId);
+      if (!saved) pending.set(meterId, {row, validCount:Number(valid)});
+      else if (valid) { if (!saved.validCount) saved.row = row; saved.validCount++; }
+    }
+    // Skipped/deferred work still consumes the caller's per-pull row budget.
+    yield undefined;
+  }
+  yield* flush();
+}
+
+function scopeFingerprint(store: SitePerformanceStore, revision: number, scope: PerformanceInputScope) {
+  if (!scope.branchExport) return store.fingerprint(revision, scope);
+  const hash = createHash("sha256").update("sol-performance-branch-projection-v1\n");
+  for (const row of projectedRows(store, revision, scope)) if (row)
+    hash.update(JSON.stringify([row.timestamp,row.channel.equipmentId,row.channel.measurement,row.channel.unit,row.value]) + "\n");
+  return hash.digest("hex");
 }
 
 /** Bounded pull adapter. The store already holds canonical units and UTC starts;
@@ -56,8 +121,24 @@ export function canonicalAnalysisCsv(record: InputRecord, equipment: Asset[]): R
   if (revision === null) throw new Error("A canonical performance dataset revision is required.");
   const store = getPerformanceStoreManager().site(record.siteId);
   if (store.describe(revision).revisionId !== record.id) throw new Error("The saved performance dataset revision does not match this analysis.");
-  const scopes = inputScopes(record, equipment), iterator = store.rows(revision), encoder = new TextEncoder();
+  const scopes = inputScopes(record, equipment), encoder = new TextEncoder();
+  // Keep the original row ordering for single-meter analyses. For multi-meter
+  // runs, snow is a separate disjoint scope and never defines interval cadence.
+  function* streamRows() {
+    if (scopes[0].branchExport) {
+      for (const scope of scopes) yield* projectedRows(store, revision!, scope);
+    } else {
+      for (const row of store.rows(revision!)) yield scopes.some(scope => row.timestamp >= scope.start && row.timestamp <= scope.end &&
+        scope.equipmentIds!.includes(row.channel.equipmentId) && scope.measurements!.includes(row.channel.measurement)) ? row : undefined;
+    }
+  }
+  const iterator = streamRows();
   const escape = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+  const line = (row: PerformanceReading) => {
+    const expected = row.channel.equipmentId === "@site" && row.channel.measurement === "Expected Production";
+    return [row.timestamp, row.channel.equipmentId, row.channel.measurement, expected ? "" : row.value, row.channel.unit, expected ? row.value : ""].map(escape).join(",") + "\n";
+  };
+
   let header = true;
   return new ReadableStream<Uint8Array>({
     pull(controller) {
@@ -68,10 +149,7 @@ export function canonicalAnalysisCsv(record: InputRecord, equipment: Asset[]): R
         for (let count = 0; count < 256; count++) {
           const next = iterator.next();
           if (next.done) { if (chunk) controller.enqueue(encoder.encode(chunk)); controller.close(); return; }
-          const row = next.value;
-          if (!scopes.some(scope => consumes(row, scope))) continue;
-          const expected = row.channel.equipmentId === "@site" && row.channel.measurement === "Expected Production";
-          chunk += [row.timestamp, row.channel.equipmentId, row.channel.measurement, expected ? "" : row.value, row.channel.unit, expected ? row.value : ""].map(escape).join(",") + "\n";
+          if (next.value) chunk += line(next.value);
         }
         controller.enqueue(encoder.encode(chunk));
       } catch (error) { iterator.return?.(); controller.error(error); }
@@ -109,10 +187,12 @@ export function captureAnalysisProvenance(runId: string, record: InputRecord, eq
   const dataset = store.describe(revision);
   if (dataset.revisionId !== record.id) throw new Error("The analysis input revision is unavailable.");
   const scopes = inputScopes(record, equipment), [intervals, snow] = scopes;
+
   // Only interval inputs establish the analysis domain. Asynchronous snow or
   // unrelated channels must not stretch baseline/peer/site dependency ranges.
   let start: string | null = null, end: string | null = null;
-  for (const row of store.rows(revision, intervals)) {
+  for (const row of projectedRows(store, revision, intervals)) {
+    if (!row) continue;
     if (start === null || row.timestamp < start) start = row.timestamp;
     if (end === null || row.timestamp > end) end = row.timestamp;
   }
@@ -126,7 +206,7 @@ export function captureAnalysisProvenance(runId: string, record: InputRecord, eq
     snow.end = localDayEdge(Date.parse(end) + dataset.intervalMinutes * 60000 - 1, record.timezone, "end");
   }
   const provenance: PerformanceAnalysisProvenance = { version: 1, siteId: record.siteId, revision, revisionId: record.id,
-    scopes, hashes: scopes.map(scope => store.fingerprint(revision, scope)), dependencyScope: "analysis-range" };
+    scopes, hashes: scopes.map(scope => scopeFingerprint(store, revision, scope)), dependencyScope: "analysis-range" };
   store.recordAnalysis(runId, provenance);
   const saved = store.analysis(runId);
   if (!saved || provenanceIdentity(saved) !== provenanceIdentity(provenance)) throw new Error("Analysis input provenance was not retained.");
@@ -167,7 +247,7 @@ export function assessAnalysisFreshness(siteId: string, runId: string, provenanc
     const changed = provenance.scopes.some((scope, index) => {
       const key = JSON.stringify([siteId, current.revision, scope]);
       let hash = hashes.get(key);
-      if (hash === undefined) { hash = store.fingerprint(current.revision, scope); hashes.set(key, hash); }
+      if (hash === undefined) { hash = scopeFingerprint(store, current.revision, scope); hashes.set(key, hash); }
       return hash !== provenance.hashes[index];
     });
     result.status = changed ? "older" : "current";

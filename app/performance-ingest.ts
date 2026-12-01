@@ -1,5 +1,5 @@
 import { inspectTelemetryTimestamp, isValidTimezone, type TimestampConvention } from "./telemetry-time";
-import { suggestedMeasurement } from "./telemetry-csv";
+import { meterEnergyDirection, siteAggregateEnergyLabel, suggestedMeasurement } from "./telemetry-csv";
 import type { PerformanceReading, PerformanceValue } from "../db/performance-store";
 
 /** Hard ingestion bounds, independent of advisory browser validation.
@@ -30,8 +30,8 @@ export type IngestOptions = {
 export type IncomingReading = { timestamp: string; equipmentId: string; measurement: string;
   value: PerformanceValue; unit?: string; channelId?: string };
 export type CsvSignal = { column?: string; equipmentId?: string; measurement?: string; unit?: string; channelId?: string };
-export type CsvIngestOptions = IngestOptions & { mapping: Record<string, string>; signals: CsvSignal[] };
-const measures = new Set(["Energy", "Active power", "DC power", "Expected Production", "POA irradiance", "GHI irradiance", "Irradiance",
+export type CsvIngestOptions = IngestOptions & { mapping: Record<string, string>; signals: CsvSignal[]; retainedMigration?: boolean };
+const measures = new Set(["Energy", "Imported energy", "Active power", "DC power", "Expected Production", "POA irradiance", "GHI irradiance", "Irradiance",
   "Module temperature", "Ambient temperature", "Wind speed", "Availability", "Snow code", "Status", "Other"]);
 const blank = (value: unknown) => value === null || typeof value === "string" && !value.trim();
 const boundedText = (value: unknown, label: string, max = 256): string => {
@@ -56,7 +56,7 @@ function numeric(value: unknown): number {
   return result;
 }
 function unitHint(hint: string, measurement: string) {
-  const value = hint.toLowerCase();
+  const value = hint.toLowerCase().replaceAll("_", " ");
   const candidates = measurement.includes("temperature") ? /\b(?:deg[cf]|celsius|fahrenheit|kelvin)\b|°[cf]/g
     : measurement === "Wind speed" ? /\b(?:km\/h|m\/s|mph)\b/g
     : /\b(?:mwh|kwh|wh|mw(?:ac|dc)?|kw(?:ac|dc)?|w(?:ac|dc)?)(?:\s*\/\s*m[²2])?(?![a-z0-9])/g;
@@ -72,7 +72,7 @@ function canonicalValue(measurement: string, value: unknown, explicitUnit?: stri
   }
   const unit = (explicitUnit || unitHint(hint, measurement)).toLowerCase().replace(/\s|°|\^/g, "").replace(/²/g, "2");
   let canonical = "", factor = 1, offset = 0;
-  if (measurement === "Energy" || measurement === "Expected Production") {
+  if (measurement === "Energy" || measurement === "Imported energy" || measurement === "Expected Production") {
     canonical = "kWh";
     if (["", "kwh"].includes(unit)) factor = 1;
     else if (unit === "mwh") factor = 1000;
@@ -156,21 +156,65 @@ function performanceTimestamp(raw: unknown, timezone: string): string {
   if (!inspected.timestamp) return fail(`Invalid timestamp (${inspected.reason || "invalid"}): ${value}. Use an explicit offset for ambiguous local times.`);
   return inspected.timestamp;
 }
-function normalizeReading(raw: IncomingReading, options: IngestOptions, known: Set<string>, hint = ""): PerformanceReading {
+function normalizeReading(raw: IncomingReading, options: IngestOptions, known: Map<string, IngestEquipment>, multipleMeters: boolean, hint = "", retainedMigration = false): PerformanceReading {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return fail("Each reading must be an object.");
   const equipmentId = boundedText(raw.equipmentId, "equipment ID");
-  const measurement = boundedText(raw.measurement, "measurement");
-  if (/cumulative/i.test(measurement)) fail("Cumulative energy must be converted to interval Energy before import.");
+  const label = boundedText(raw.measurement, "measurement");
+  if (/cumulative/i.test(label)) fail("Cumulative energy must be converted to interval Energy before import.");
+  const explicitExport = /^(?:exported energy|m_e_int_exp)$/i.test(label);
+  const explicitImport = /^(?:imported energy|m_e_int_imp)$/i.test(label);
+  const measurement = explicitExport ? "Energy" : explicitImport ? "Imported energy" : label;
+  if (meterEnergyDirection(label) === "ambiguous") fail("Use separate interval export and import channels, not net or combined energy.");
+  if ((explicitExport || explicitImport) && known.get(equipmentId)?.type !== "revenue_meter") fail("Directional energy must be mapped to a revenue meter.");
+  if (hint && (measurement === "Energy" || measurement === "Imported energy" || measurement === "Active power" && known.get(equipmentId)?.type === "revenue_meter")) {
+    const source = meterEnergyDirection(hint);
+    const direction = measurement === "Energy" ? "export" : measurement === "Imported energy" ? "import" : undefined;
+    const retainedAggregate = retainedMigration && measurement === "Energy" && siteAggregateEnergyLabel(hint);
+    if (!retainedAggregate && source && source !== direction) fail("Map separate interval energy columns to their matching export or import direction; net or combined energy cannot be used.");
+    if (suggestedMeasurement(hint) === "Cumulative energy") fail("Cumulative energy must be converted to interval Energy before import.");
+  }
   if (!measures.has(measurement)) fail(`Unknown measurement: ${measurement}. Map it explicitly as Other if appropriate.`);
   if (equipmentId === "@site" ? measurement !== "Expected Production" : !known.has(equipmentId)) fail("Use an exact equipment ID in this site, or @site for Expected Production.");
   if (measurement === "Expected Production" && equipmentId !== "@site") fail("Expected Production must use the dedicated @site channel.");
   if (raw.channelId !== undefined) boundedText(raw.channelId, "explicit channel ID");
+  const asset = known.get(equipmentId);
+  if (!retainedMigration && multipleMeters && asset?.type === "revenue_meter" && measurement === "Energy") {
+    if (siteAggregateEnergyLabel(hint) || raw.channelId && raw.channelId !== asset.id && raw.channelId !== asset.externalId && siteAggregateEnergyLabel(raw.channelId))
+      fail("A site-total export is an aggregate, not an individual revenue meter's interval export. Map each branch's own export separately.");
+    if (raw.channelId && /^meter:.*:M_E_INT_EXP$/.test(raw.channelId) && (!asset.externalId || raw.channelId !== `meter:${asset.externalId}:M_E_INT_EXP`))
+      fail("The explicit interval export source does not match the configured physical revenue meter.");
+  }
   const timestamp = performanceTimestamp(raw.timestamp, options.timezone);
   const normalized = canonicalValue(measurement, raw.value, raw.unit, hint);
   return { timestamp, channel: { id: performanceChannelId(equipmentId, measurement, raw.channelId), equipmentId, measurement, unit: normalized.unit }, value: normalized.value };
 }
-function inferCadence(times: Set<number>, options: IngestOptions): number {
-  const sorted = [...times].sort((a, b) => a - b);
+function meterChannelGuard(known: Map<string, IngestEquipment>) {
+  const ids = new Map<string, string>();
+  return ({ channel }: PerformanceReading) => {
+    const { equipmentId, measurement, id } = channel;
+    if (known.get(equipmentId)?.type !== "revenue_meter" || measurement !== "Energy" && measurement !== "Imported energy") return;
+    const key = JSON.stringify([equipmentId, measurement]), previous = ids.get(key);
+    if (previous && previous !== id) fail(`Map only one interval ${measurement === "Energy" ? "export" : "import"} channel per revenue meter (${equipmentId}).`);
+    ids.set(key, id);
+  };
+}
+function cadenceTimes(isObservation: (reading: PerformanceReading) => boolean) {
+  const analytical = new Set<number>(), other = new Set<number>(), imported = new Set<number>();
+  return { analytical, other, imported, add(reading: PerformanceReading) {
+    if (isObservation(reading)) return;
+    const { measurement } = reading.channel;
+    const domain = measurement === "Imported energy" ? imported :
+      ["Energy", "Active power", "Expected Production"].includes(measurement) || /irradiance/i.test(measurement) ? analytical : other;
+    domain.add(Date.parse(reading.timestamp));
+  } };
+}
+function inferCadence({ analytical, other, imported }: ReturnType<typeof cadenceTimes>, options: IngestOptions): number {
+  // Storage-only batches can infer their own normalization duration, but
+  // their timestamps cannot choose the duration or phase of production.
+  // If analytical spacing cannot be inferred, retain the legacy fallback to
+  // ordinary interval telemetry. Never use imported timestamps as that fallback.
+  const domain = analytical.size >= 2 ? analytical : analytical.size || other.size ? new Set([...analytical, ...other]) : imported;
+  const sorted = [...domain].sort((a, b) => a - b);
   const gaps = sorted.slice(1).map((value, index) => value - sorted[index]);
   const frequencies = new Map<number, number>();
   for (const gap of gaps) frequencies.set(gap, (frequencies.get(gap) || 0) + 1);
@@ -179,10 +223,13 @@ function inferCadence(times: Set<number>, options: IngestOptions): number {
   if (!minutes) return fail("Cannot infer interval cadence from one timestamp. Supply intervalMinutes or use the existing dataset cadence.");
   if (minutes > 1440 || !Number.isSafeInteger(minutes * 60000)) fail("Unsupported interval cadence.");
   const ms = minutes * 60000;
-  if (gaps.some(gap => gap % ms !== 0)) fail("Timestamp intervals are incompatible with the dataset cadence.");
   const start = options.gridTimestamp ? Date.parse(options.gridTimestamp) : sorted[0];
-  const shift = options.timestampConvention === "end" ? ms : 0;
-  if (options.gridTimestamp && sorted.some(time => (time - shift - start) % ms !== 0)) fail("Timestamp is off the existing interval grid.");
+  const shift = options.gridTimestamp && options.timestampConvention === "end" ? ms : 0;
+  const offGrid = (time: number) => (time - shift - start) % ms !== 0;
+  if ((analytical.size || other.size) && gaps.some(gap => gap % ms !== 0)) fail("Timestamp intervals are incompatible with the dataset cadence.");
+  if ((analytical.size || other.size) && options.gridTimestamp && sorted.some(offGrid)) fail("Timestamp is off the existing interval grid.");
+  for (const time of other) if (offGrid(time)) fail("Timestamp intervals are incompatible with the dataset cadence.");
+  for (const time of imported) if (offGrid(time)) fail("Imported energy timestamps must align to the interval grid.");
   return minutes;
 }
 function intervalStart(reading: PerformanceReading, minutes: number, convention: TimestampConvention, observation: boolean): PerformanceReading {
@@ -192,17 +239,20 @@ function intervalStart(reading: PerformanceReading, minutes: number, convention:
 export function prepareJsonImport(options: IngestOptions & { readings: IncomingReading[] }) {
   checkOptions(options);
   if (!Array.isArray(options.readings) || !options.readings.length || options.readings.length > INGEST_LIMITS.jsonReadings) fail(`Provide between 1 and ${INGEST_LIMITS.jsonReadings} readings.`);
-  const known = new Set(options.equipment.map(item => item.id)), times = new Set<number>(), isObservation = observationTimePredicate(options.equipment);
+  const known = new Map(options.equipment.map(item => [item.id, item])), isObservation = observationTimePredicate(options.equipment);
+  const multipleMeters = options.equipment.filter(item => item.type === "revenue_meter").length > 1;
+  const times = cadenceTimes(isObservation), guard = meterChannelGuard(known);
   const readings: PerformanceReading[] = [], seen = new Map<string, PerformanceReading>();
   for (const raw of options.readings) {
-    const reading = normalizeReading(raw, options, known);
+    const reading = normalizeReading(raw, options, known, multipleMeters);
+    guard(reading);
     const key = JSON.stringify([reading.timestamp, reading.channel.id]), previous = seen.get(key);
     if (previous) {
       if (previous.value !== reading.value || previous.channel.unit !== reading.channel.unit) fail("Conflicting duplicate timestamp/channel readings in this input.");
       continue;
     }
     seen.set(key, reading); readings.push(reading);
-    if (!isObservation(reading)) times.add(Date.parse(reading.timestamp));
+    times.add(reading);
   }
   const intervalMinutes = inferCadence(times, options);
   return { intervalMinutes, readings: readings.map(reading => intervalStart(reading, intervalMinutes, options.timestampConvention, isObservation(reading))) };
@@ -265,7 +315,9 @@ function csvResolver(equipment: IngestEquipment[]) {
   };
 }
 async function* csvReadings(open: () => Promise<ReadableStream<Uint8Array>> | ReadableStream<Uint8Array>, options: CsvIngestOptions, isObservation: (reading: PerformanceReading) => boolean) {
-  const known = new Set(options.equipment.map(item => item.id)), resolve = csvResolver(options.equipment);
+  const known = new Map(options.equipment.map(item => [item.id, item])), resolve = csvResolver(options.equipment);
+  const multipleMeters = options.equipment.filter(item => item.type === "revenue_meter").length > 1;
+  const guard = meterChannelGuard(known);
   let headers: string[] | null = null, count = 0, line = 1;
   const mapped = options.mapping;
   if (!mapped || typeof mapped !== "object" || Array.isArray(mapped) || !mapped.timestamp || !Array.isArray(options.signals)) fail("A timestamp and valid column mappings are required.");
@@ -288,11 +340,23 @@ async function* csvReadings(open: () => Promise<ReadableStream<Uint8Array>> | Re
     if (row.length !== headers.length) fail(`CSV record ${line} has the wrong column count.`);
     const value = (column?: string) => column ? row[headers!.indexOf(column)] : "";
     const timestamp = value(mapped.timestamp), pending: PerformanceReading[] = [];
-    const add = (raw: IncomingReading, hint: string) => pending.push(normalizeReading(raw, options, known, hint));
+    const rowMeters = new Set<string>();
+    const add = (raw: IncomingReading, hint: string) => {
+      const reading = normalizeReading(raw, options, known, multipleMeters, hint, options.retainedMigration);
+      guard(reading);
+      const { equipmentId, measurement } = reading.channel;
+      if (known.get(equipmentId)?.type === "revenue_meter" && (measurement === "Energy" || measurement === "Imported energy")) {
+        const key = JSON.stringify([equipmentId, measurement]);
+        if (rowMeters.has(key)) fail(`Map only one interval ${measurement === "Energy" ? "export" : "import"} source per revenue meter (${equipmentId}).`);
+        rowMeters.add(key);
+      }
+      return pending.push(reading);
+    };
     if (mapped.expectedProduction) add({ timestamp, equipmentId: "@site", measurement: "Expected Production", value: value(mapped.expectedProduction) }, mapped.expectedProduction);
     if (long) {
       const equipment = value(mapped.equipment), metric = value(mapped.measurement), raw = value(mapped.value);
       if (equipment || metric || raw) {
+        if (meterEnergyDirection(metric) === "ambiguous") fail("Use separate interval export and import channels, not net or combined energy.");
         const measurement = [...measures, "Cumulative energy"].find(name => name.toLowerCase() === metric.toLowerCase()) || suggestedMeasurement(metric);
         add({ timestamp, equipmentId: resolve(equipment), measurement, value: raw, unit: value(mapped.unit) || undefined,
           channelId: value(mapped.channelId) || undefined }, metric);
@@ -301,10 +365,11 @@ async function* csvReadings(open: () => Promise<ReadableStream<Uint8Array>> | Re
     for (const signal of signals) add({ timestamp, equipmentId: signal.equipmentId!, measurement: signal.measurement!, value: value(signal.column),
       unit: signal.unit ?? (long ? undefined : value(mapped.unit) || undefined), channelId: signal.channelId }, signal.column!);
     if (!pending.length) fail(`CSV record ${line} has no equipment/channel identity.`);
-    const snowOnly = pending.some(item => isObservation(item) && item.value !== null) && pending.every(item => isObservation(item) || item.value === null);
+    const storageOnly = (item: PerformanceReading) => isObservation(item) || item.channel.measurement === "Imported energy";
+    const storageOnlyRow = pending.some(item => storageOnly(item) && item.value !== null) && pending.every(item => storageOnly(item) || item.value === null);
     for (const reading of pending) {
-      // An event-only snow row does not assert an interval for empty wide columns.
-      if (snowOnly && !isObservation(reading)) continue;
+      // Import-only and event-only rows don't assert production via blank wide columns.
+      if (storageOnlyRow && (!storageOnly(reading) || reading.channel.measurement === "Imported energy" && reading.value === null && !long)) continue;
       if (++count > INGEST_LIMITS.readings) fail("CSV reading limit exceeded.");
       yield reading;
     }
@@ -313,8 +378,8 @@ async function* csvReadings(open: () => Promise<ReadableStream<Uint8Array>> | Re
 }
 export async function prepareCsvImport(open: () => Promise<ReadableStream<Uint8Array>> | ReadableStream<Uint8Array>, options: CsvIngestOptions) {
   checkOptions(options);
-  const times = new Set<number>(), isObservation = observationTimePredicate(options.equipment);
-  for await (const reading of csvReadings(open, options, isObservation)) if (!isObservation(reading)) times.add(Date.parse(reading.timestamp));
+  const isObservation = observationTimePredicate(options.equipment), times = cadenceTimes(isObservation);
+  for await (const reading of csvReadings(open, options, isObservation)) times.add(reading);
   const intervalMinutes = inferCadence(times, options);
   async function* readings() {
     for await (const reading of csvReadings(open, options, isObservation)) yield intervalStart(reading, intervalMinutes, options.timestampConvention, isObservation(reading));

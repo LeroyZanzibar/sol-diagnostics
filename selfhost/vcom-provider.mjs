@@ -295,8 +295,8 @@ function sourceInfo(kind) {
   if (kind === 'simulation') return { measurement: 'Expected Production', unit: 'kWh', id: 'simulation:expected' };
   if (kind === 'irradiance') return { measurement: 'Irradiance', unit: 'W/m²', id: 'irradiance:combined' };
   if (kind === 'inverter') return { measurement: 'Energy', unit: 'kWh', prefix: 'inverter', abbreviation: 'E_INT', equipmentType: 'inverter' };
-  if (kind === 'meter-export') return { measurement: 'Energy', unit: 'kWh', prefix: 'meter', abbreviation: 'M_E_INT_EXP', equipmentType: 'revenue_meter' };
-  if (kind === 'meter-import') return { measurement: 'Other', unit: 'kWh', prefix: 'meter', abbreviation: 'M_E_INT_IMP', equipmentType: 'revenue_meter' };
+  if (kind === 'meter-export') return { measurement: 'Exported energy', legacyMeasurement: 'Energy', unit: 'kWh', prefix: 'meter', abbreviation: 'M_E_INT_EXP', equipmentType: 'revenue_meter' };
+  if (kind === 'meter-import') return { measurement: 'Imported energy', legacyMeasurement: 'Other', unit: 'kWh', prefix: 'meter', abbreviation: 'M_E_INT_IMP', equipmentType: 'revenue_meter' };
   if (kind === 'poa') return { measurement: 'Irradiance', unit: 'W/m²', prefix: 'poa', abbreviation: 'SRAD' };
   fail('Invalid source kind.');
 }
@@ -308,7 +308,7 @@ function supported(source) {
 function verifySource(source, poa) {
   if (!exactKeys(source, ['id', 'name', 'kind', 'deviceId', 'measurement', 'unit', 'sourceUnit', 'aggregation', 'eligible', 'reason'])) fail('Invalid discovered source.');
   const info = sourceInfo(source.kind); displayName(source.name, 'source name');
-  if (Boolean(poa) !== (source.kind === 'poa') || source.measurement !== info.measurement || source.unit !== info.unit || typeof source.sourceUnit !== 'string' || source.sourceUnit.length > 128 || typeof source.aggregation !== 'string' || source.aggregation.length > 128 || typeof source.eligible !== 'boolean' || !(source.reason === null || typeof source.reason === 'string' && source.reason.length <= 1024)) fail('Invalid discovered source metadata.');
+  if (Boolean(poa) !== (source.kind === 'poa') || !(source.measurement === info.measurement || info.legacyMeasurement && source.measurement === info.legacyMeasurement) || source.unit !== info.unit || typeof source.sourceUnit !== 'string' || source.sourceUnit.length > 128 || typeof source.aggregation !== 'string' || source.aggregation.length > 128 || typeof source.eligible !== 'boolean' || !(source.reason === null || typeof source.reason === 'string' && source.reason.length <= 1024)) fail('Invalid discovered source metadata.');
   const expected = info.id || (source.kind === 'poa' ? `poa:${identifier(source.deviceId)}` : `${info.prefix}:${identifier(source.deviceId)}:${info.abbreviation}`);
   if (source.id !== expected || info.id && source.deviceId !== null) fail('Discovered source identity mismatch.');
 }
@@ -385,7 +385,34 @@ export async function discoverVcom({ client, systemKey, signal }) {
   return { ...metadata, discoveredAt, metadataDigest: digest(metadata) };
 }
 
-export function validateVcomMappings({ discovery, mappings, selectedPoaSourceId = null, equipment } = {}) {
+/** Compare pinned provider devices to the live Array Model, never to aliases or names. */
+export function vcomBranchMeterBindings({ discovery, mappings, equipment }) {
+  const meters = new Map(equipment.filter(asset => asset.type === 'revenue_meter')
+    .map(asset => [asset.id, typeof asset.externalId === 'string' ? asset.externalId : '']));
+  const issues = [], exports = [];
+  if (meters.size < 2) return { issues, exports };
+  const counts = new Map();
+  for (const id of meters.values()) if (id?.trim()) counts.set(id, (counts.get(id) || 0) + 1);
+  const sources = new Map(discovery.sources.filter(source => source.kind === 'meter-export' || source.kind === 'meter-import').map(source => [source.id, source]));
+  for (const mapping of mappings) {
+    if (!mapping || mapping.excluded === true) continue;
+    const source = sources.get(mapping.sourceId);
+    if (!source) continue;
+    const physicalId = meters.get(mapping.equipmentId);
+    if (physicalId !== source.deviceId || counts.get(physicalId) !== 1) {
+      const destination = !meters.has(mapping.equipmentId) ? 'is not a current revenue meter'
+        : !physicalId?.trim() ? 'has no physical ID'
+        : `has physical ID ${physicalId}${counts.get(physicalId) > 1 ? ' (duplicated)' : ''}`;
+      issues.push(`VCOM meter ${source.deviceId} requires the exact, unique physical ID ${source.deviceId} in the Array Model; destination ${mapping.equipmentId} ${destination}.`);
+    } else if (source.kind === 'meter-export') {
+      exports.push([mapping.equipmentId, source.deviceId]);
+    }
+  }
+  return { issues: [...new Set(issues)], exports };
+}
+
+export function validateVcomMappings(input) { return validateMappings(input, false); }
+function validateMappings({ discovery, mappings, selectedPoaSourceId = null, equipment } = {}, replay) {
   const issues = [];
   try { verifyDiscovery(discovery); } catch { return { valid: false, ready: false, issues: ['Refresh valid complete VCOM discovery before mapping.'] }; }
   if (!Array.isArray(mappings) || mappings.length > LIMITS.sources) return { valid: false, ready: false, issues: ['Include or exclude every analytical source exactly once.'] };
@@ -395,6 +422,7 @@ export function validateVcomMappings({ discovery, mappings, selectedPoaSourceId 
     else assets = new Map(equipment.map(e => [e.id, e]));
   }
   const sources = new Map(discovery.sources.map(s => [s.id, s])), seen = new Set(), channels = new Set();
+  const meterDestinations = new Map(), meterSources = new Map();
   let included = 0, irradianceExcluded = false;
   for (const mapping of mappings) {
     if (!isObject(mapping)) { issues.push('Invalid mapping.'); continue; }
@@ -416,7 +444,14 @@ export function validateVcomMappings({ discovery, mappings, selectedPoaSourceId 
       if (mapping.equipmentId === '@site') issues.push('Device and irradiance sources require equipment destinations.');
       if (assets) { const expectedType = source.kind === 'irradiance' ? 'weather_sensor' : sourceInfo(source.kind).equipmentType; if (assets.get(mapping.equipmentId)?.type !== expectedType) issues.push(`Choose compatible ${expectedType} equipment for ${source.id}.`); }
     }
-    const channel = JSON.stringify([mapping.equipmentId, mapping.measurement, null]);
+    if (!replay && source.kind.startsWith('meter-')) {
+      const destination = meterDestinations.get(source.deviceId), device = meterSources.get(mapping.equipmentId);
+      if (destination && destination !== mapping.equipmentId) issues.push('Export and import from the same VCOM meter must map to the same revenue meter.');
+      if (device && device !== source.deviceId) issues.push('Distinct VCOM meters must map to distinct revenue meters.');
+      meterDestinations.set(source.deviceId, mapping.equipmentId);
+      meterSources.set(mapping.equipmentId, source.deviceId);
+    }
+    const channel = JSON.stringify([mapping.equipmentId, replay ? mapping.measurement : sourceInfo(source.kind).measurement, null]);
     if (channels.has(channel)) issues.push('Two VCOM sources collide on the same canonical equipment/measurement channel.'); channels.add(channel);
   }
   for (const source of discovery.sources) if (!seen.has(source.id)) issues.push(`Missing mapping for ${source.id}.`);
@@ -425,6 +460,7 @@ export function validateVcomMappings({ discovery, mappings, selectedPoaSourceId 
     const selected = discovery.poaSensors.find(s => s.id === selectedPoaSourceId);
     if (!selected || !supported(selected)) issues.push('The explicitly selected POA fallback is missing or unsupported.');
   }
+  if (!replay && assets) issues.push(...vcomBranchMeterBindings({ discovery, mappings, equipment }).issues);
   const valid = issues.length === 0, ready = valid && included > 0;
   if (valid && !ready) issues.push('Include at least one analytical source before starting a download.');
   return { valid, ready, issues: [...new Set(issues)] };
@@ -436,11 +472,22 @@ function includedSources(discovery, mappings) {
   return discovery.sources.filter(source => included.has(source.id));
 }
 
-export function planVcomImport({ siteId, discovery, mappings, selectedPoaSourceId = null, fromDate, throughDate, modelRevision, datasetRevision, now = Date.now() }) {
+export function planVcomImport(input) { return buildVcomPlan(input, false); }
+function buildVcomPlan({ siteId, discovery, mappings, selectedPoaSourceId = null, fromDate, throughDate, modelRevision, datasetRevision, now = Date.now() }, replay) {
   text(siteId, 'site ID'); text(modelRevision, 'model revision', 1024);
   if (!Number.isSafeInteger(datasetRevision) || datasetRevision < 0) fail('Invalid dataset revision.');
-  const ready = validateVcomMappings({ discovery, mappings, selectedPoaSourceId });
+  const ready = validateMappings({ discovery, mappings, selectedPoaSourceId }, replay);
   if (!ready.ready) fail(ready.issues.join(' '), 'VCOM_MAPPINGS');
+  // Upgrade new plans from verified source kind and exact abbreviation identity,
+  // not from persisted Other cells. A replay must reproduce its original hash and labels.
+  if (!replay && discovery.sources.some(source => source.measurement !== sourceInfo(source.kind).measurement)) {
+    const sources = discovery.sources.map(source => ({ ...source, measurement: sourceInfo(source.kind).measurement }));
+    const measurements = new Map(sources.map(source => [source.id, source.measurement]));
+    const { discoveredAt, metadataDigest: _, ...metadata } = discovery;
+    const upgraded = { ...metadata, sources };
+    discovery = { ...upgraded, discoveredAt, metadataDigest: digest(upgraded) };
+    mappings = mappings.map(mapping => ({ ...mapping, measurement: measurements.get(mapping.sourceId) }));
+  }
   selectedPoaSourceId = selectedPoaSourceId || null;
   const sources = includedSources(discovery, mappings);
   const { a, b } = dateRange(fromDate, throughDate, discovery.timezone, now), readingCount = (b - a) / HOUR * sources.length;
@@ -522,7 +569,7 @@ function validatePlan(plan) {
   if (digest(body) !== planHash) fail('VCOM plan hash mismatch.', 'VCOM_INTEGRITY');
   // Reproduce the structural plan independently of the wall clock on replay.
   // The original start gate checked today; a later restart cannot change it.
-  const replay = planVcomImport({ ...plan, now: Date.parse(`${plan.throughDate}T12:00:00Z`) + 2 * DAY });
+  const replay = buildVcomPlan({ ...plan, now: Date.parse(`${plan.throughDate}T12:00:00Z`) + 2 * DAY }, true);
   if (replay.planHash !== planHash) fail('VCOM plan does not match its pinned inputs.', 'VCOM_INTEGRITY');
 }
 function mergeCell(index, sourceId, time, cell, requestId) {

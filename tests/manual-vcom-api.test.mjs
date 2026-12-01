@@ -13,6 +13,7 @@ import * as realProvider from '../selfhost/vcom-provider.mjs';
 import {createSyntheticVcomFetch,fixtureAuth,fixtureMappings,syntheticPayload} from './selfhost/manual-vcom-fixture.preload.mjs';
 const globals={Error,TypeError,SyntaxError,Uint8Array,AbortController};
 const time=loadSource('app/telemetry-time.ts',[],globals),csv=loadSource('app/telemetry-csv.ts',[],{...globals,...modelCapacityBindings(),...time}),ingest=loadSource('app/performance-ingest.ts',[],{...globals,...time,...csv});
+const {branchMeterSources}=loadSource('app/api/performance-data/analysis.ts');
 const credentials={mode:'basic',apiKey:'synthetic-only-key',username:'synthetic-only-user',password:'synthetic-only-password'};
 const source=(id,kind,deviceId,measurement,unit)=>({id,kind,deviceId,measurement,unit,sourceUnit:unit,aggregation:'SUM',eligible:true,reason:null,name:id});
 const discovery={systemKey:'TEST1',systemName:'Synthetic Cedar Creek Solar',timezone:'UTC',discoveredAt:'2026-01-02T00:00:00Z',sources:[source('simulation:expected','simulation',null,'Expected Production','kWh'),source('irradiance:combined','irradiance',null,'Irradiance','W/m2'),source('inverter:101:E_INT','inverter','101','Energy','kWh'),source('inverter:102:E_INT','inverter','102','Energy','kWh'),source('meter:201:M_E_INT_EXP','meter-export','201','Energy','kWh'),source('meter:201:M_E_INT_IMP','meter-import','201','Other','kWh')],poaSensors:[source('poa:301','poa','301','POA irradiance','W/m2')],excludedMeters:[],warnings:[],metadataDigest:'synthetic'};
@@ -32,7 +33,7 @@ async function fixture(t,providerOverrides={},serviceOverrides={}){
  t.after(()=>{manager.close();db.close();rmSync(root,{recursive:true,force:true});});
  db.sqlite.exec("INSERT INTO site_settings(id,name,array_model_verified) VALUES('site','Synthetic Cedar Creek Solar',1),('other','Other synthetic site',0); INSERT INTO equipment_assets(id,site_id,type,name,external_id,parent_id,ac_rated_capacity_kw) VALUES('meter','site','revenue_meter','Revenue meter','201',NULL,'200'),('inv1','site','inverter','Inverter 1','101','meter','100'),('inv2','site','inverter','Inverter 2','102','meter','100'),('weather','site','weather_sensor','Weather station','301',NULL,'');");
  const runtime={get store(){return store;},wake(){wakes++;},verifyWorker:token=>token==='synthetic-worker-token'};
- const bindings={...globals,...ingest,...time,...fixtureProvider(calls),...providerOverrides,getDatabaseBinding:()=>db,getBucketBinding:()=>bucket,getPerformanceStoreManager:()=>manager,getManualVcomRuntime:()=>runtime,depotCleanupInProgress:async()=>false,...serviceOverrides};
+ const bindings={...globals,...ingest,...time,vcomBranchMeterBindings:realProvider.vcomBranchMeterBindings,...fixtureProvider(calls),...providerOverrides,branchMeterSources,getDatabaseBinding:()=>db,getBucketBinding:()=>bucket,getPerformanceStoreManager:()=>manager,getManualVcomRuntime:()=>runtime,depotCleanupInProgress:async()=>false,...serviceOverrides};
  const service=loadSource('app/api/performance-data/service.ts',[],bindings),controller=loadSource('app/api/manual-vcom/controller.ts',[],{...bindings,...service}),route=loadSource('app/api/manual-vcom/route.ts',[],{...bindings,...service,...controller}),work=loadSource('app/api/manual-vcom/work/route.ts',[],{...bindings,...service,...controller});
  const send=async(action,status=200)=>{const response=await route.POST(new Request('http://local/api/manual-vcom',{method:'POST',headers:{'content-type':'application/json','oai-authenticated-user-id':'synthetic-operator'},body:JSON.stringify({siteId:'site',...action})}));const body=await response.json();assert.equal(response.status,status,JSON.stringify(body));assert.match(response.headers.get('cache-control'),/no-store/);return body;};
  const get=async(jobId)=>{const response=await route.GET(new Request(`http://local/api/manual-vcom?siteId=site${jobId?`&jobId=${jobId}`:''}`));const body=await response.json();assert.equal(response.status,200,JSON.stringify(body));return body;};
@@ -54,6 +55,59 @@ async function realExclusionFixture(t,{mutatePayload=()=>{},holdMeasurement=asyn
  await f.send({action:'configure',expectedGeneration:0,systemKey:'TEST1',credentials:fixtureAuth});await f.send({action:'discover',expectedGeneration:1});
  return {f,requests,forbidPlanning(){forbidPlanning=true;}};
 }
+
+test('REAL VCOM meter mapping must still match the physical device after replacing an array node’s meter',async t=>{
+ const {f,requests}=await realExclusionFixture(t);
+ f.db.sqlite.exec("INSERT INTO equipment_assets(id,site_id,type,name,external_id) VALUES('west','site','revenue_meter','West','202')");
+ const mappings=decisions(['meter:201:M_E_INT_EXP','meter:201:M_E_INT_IMP']);
+ const save={action:'mappings',expectedGeneration:2,mappings,selectedPoaSourceId:null};
+ assert.equal((await f.send(save)).settings.ready,true);
+ const job=await f.start('original-physical-meter'),staged=await f.drain(job.id);
+ assert.equal(staged.status,'awaiting_approval',JSON.stringify(staged));
+ assert.deepEqual(staged.preview.metadata.branchExportMeterSources,[['meter','201']]);
+ await f.send({action:'apply',jobId:job.id,stageId:staged.stageId,previewToken:staged.preview.previewToken,approveOverlap:false});
+ f.reopen();
+ const committed=()=>JSON.stringify({dataset:f.manager.site('site').describe(),rows:[...f.manager.site('site').reportingRows()],imports:f.manager.site('site').imports()});
+ const before=committed(),beforeRequests=[...requests],wakes=f.wakes;
+ const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...time,...csv,getPerformanceStoreManager:()=>f.manager,optionalPerformanceStoreManager:()=>f.manager});
+ const projection=async()=>new Response(analysis.canonicalAnalysisCsv(analysis.performanceAnalysisInput('site'),(await f.service.loadPerformanceContext('site')).equipment)).text();
+ assert.equal((await projection()).split('\n').filter(line=>line.includes('"meter","Energy","5"')).length,24);
+
+ f.db.sqlite.exec("UPDATE equipment_assets SET external_id='999' WHERE id='meter'");
+ f.reopen();
+ const after=await f.get();
+ assert.equal(after.settings.ready,false);
+ assert.match(after.settings.issues.join(' '),/VCOM meter 201.*physical ID.*999/);
+ assert.deepEqual(after.settings.mappings,mappings,'GET must not rewrite the saved mapping');
+ assert.match((await f.send({...save,expectedGeneration:3},400)).error,/VCOM meter 201.*physical ID.*999/);
+ const start={action:'start',expectedGeneration:3,requestId:'replacement-wrong-vcom',fromDate:'2026-01-01',throughDate:'2026-01-01'};
+ assert.match((await f.send(start,400)).error,/VCOM meter 201.*physical ID.*999/);
+ assert.deepEqual(requests,beforeRequests);assert.equal(f.wakes,wakes);assert.equal(f.store.jobs('site').length,1);
+ assert.doesNotMatch(await projection(),/"meter","Energy"/);assert.equal(committed(),before);
+
+ // An earlier version could queue this job with the replacement model already
+ // pinned. The ordinary revision fence alone does not detect that mismatch.
+ const {modelRevision,dataset}=await f.service.loadPerformanceContext('site');
+ const plan=realProvider.planVcomImport({...start,siteId:'site',discovery:after.settings.discovery,mappings,modelRevision,datasetRevision:dataset.revision});
+ const oldJob=f.store.createJob({...start,siteId:'site',generation:3,actor:'synthetic-operator',plan});
+ await f.tick();f.reopen();
+ assert.equal((await f.get(oldJob.id)).job.errorCode,'stale-meter-mapping');
+ assert.equal(f.store.job('site',oldJob.id).completedRequests,0);
+ assert.deepEqual(requests,beforeRequests);assert.equal(committed(),before);
+ assert.equal((await f.send({action:'retry',jobId:oldJob.id},409)).code,'stale-meter-mapping');
+
+ // A pre-upgrade preview might already contain falsely attributed data with
+ // its model revision pinned to 999. Explicit approval must also fail closed.
+ const site=f.manager.site('site'),row=[...site.rows()].find(r=>r.channel.measurement==='Energy');
+ const badStage=await site.stage({source:'api',fileName:'Old VCOM preview',timezone:'UTC',intervalMinutes:60,modelRevision,sourceImportId:`vcom:${oldJob.id}`},
+   [{...row,value:99}],{expectedRevision:dataset.revision,revenueMeterIds:['meter','west'],branchExportMeterSources:[['meter','999']]});
+ f.db.sqlite.prepare("UPDATE vcom_manual_jobs SET status='awaiting_approval',stage_id=?,error_code=NULL WHERE id=?").run(badStage.stageId,oldJob.id);
+ const blocked=await f.send({action:'apply',jobId:oldJob.id,stageId:badStage.stageId,previewToken:badStage.previewToken,approveOverlap:true},409);
+ assert.equal(blocked.code,'stale-meter-mapping');assert.match(blocked.error,/VCOM meter 201.*physical ID.*999/);
+ f.reopen();assert.equal(committed(),before);assert.equal(f.manager.site('site').preview(badStage.stageId).status,'preview');
+ const receipt=await f.send({action:'apply',jobId:job.id,stageId:staged.stageId,previewToken:staged.preview.previewToken,approveOverlap:false});
+ assert.equal(receipt.job.result.revision,1);assert.equal(committed(),before,'original receipt remains idempotent');
+});
 
 test('exclusions REAL API saves all-excluded, reopens and refreshes decisions, and refuses start without a fetch or job',async t=>{
  const {f,requests}=await realExclusionFixture(t),excluded=fixtureMappings.map(exclude);
@@ -81,7 +135,7 @@ test('exclusions REAL API mixed import fetches, stages and commits included chan
  const manifest=await(await f.bucket.get(staged.preview.metadata.originalObjectKey)).json();assert.deepEqual(manifest.plan,pinned);
  for(const reference of manifest.windows){const window=await(await f.bucket.get(reference.key)).json();assert.ok(window.quality.every(q=>['inverter:101:E_INT','meter:201:M_E_INT_IMP'].includes(q.sourceId)));assert.equal(window.readings.length,48);}
  await f.send({action:'apply',jobId:job.id,stageId:staged.stageId,previewToken:staged.preview.previewToken,approveOverlap:false});f.reopen();
- const rows=[...f.manager.site('site').rows()];assert.equal(rows.length,48);assert.deepEqual([...new Set(rows.map(r=>[r.channel.equipmentId,r.channel.measurement].join(':')))].sort(),['inv1:Energy','meter:Other']);
+ const rows=[...f.manager.site('site').rows()];assert.equal(rows.length,48);assert.deepEqual([...new Set(rows.map(r=>[r.channel.equipmentId,r.channel.measurement].join(':')))].sort(),['inv1:Energy','meter:Imported energy']);
  assert.ok(rows.every(r=>r.value===(r.channel.equipmentId==='inv1'?2:-1)));assert.equal((await f.get(job.id)).job.status,'committed');
  assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) n FROM analysis_jobs').get().n,0);
 });
@@ -177,7 +231,7 @@ for(const selectedPoaSourceId of [null,'poa:301'])test(`REAL provider + migrated
  const downloaded=requests.slice(before);assert.equal(new Set(downloaded).size,total);assert.equal(staged.quality.partialSimulationHours,1);assert.equal(staged.quality.poaFilled,selectedPoaSourceId?1:0);
  await f.send({action:'apply',jobId:job.id,stageId:staged.stageId,previewToken:staged.preview.previewToken,approveOverlap:false});f.reopen();
  const rows=[...f.manager.site('site').rows()];assert.equal(rows.length,144);const at=(equipmentId,measurement,hour)=>rows.find(r=>r.channel.equipmentId===equipmentId&&r.channel.measurement===measurement&&r.timestamp===`2026-01-01T${hour}:00:00.000Z`).value;
- assert.equal(at('@site','Expected Production','00'),11);assert.equal(at('inv1','Energy','00'),2);assert.equal(at('inv2','Energy','00'),3);assert.equal(at('meter','Other','00'),-1);assert.equal(at('weather','Irradiance','00'),0);assert.equal(at('weather','Irradiance','01'),selectedPoaSourceId?600:null);
+ assert.equal(at('@site','Expected Production','00'),11);assert.equal(at('inv1','Energy','00'),2);assert.equal(at('inv2','Energy','00'),3);assert.equal(at('meter','Energy','00'),5);assert.equal(at('meter','Imported energy','00'),-1);assert.equal(at('weather','Irradiance','00'),0);assert.equal(at('weather','Irradiance','01'),selectedPoaSourceId?600:null);
  assert.equal((await f.get(job.id)).job.result.stageId,staged.stageId);assert.equal(f.db.sqlite.prepare('SELECT COUNT(*) n FROM analysis_jobs').get().n,0);
 });
 test('REAL provider worker stages more than the public 100k HTTP cap in bounded batches and commits/reopens every synthetic reading', {timeout:120000},async t=>{

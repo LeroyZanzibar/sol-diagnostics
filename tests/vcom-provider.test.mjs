@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createVcomClient, discoverVcom, planVcomImport, normalizeVcomWindow, validateVcomMappings } from '../selfhost/vcom-provider.mjs';
+import { createVcomClient, discoverVcom, planVcomImport, normalizeVcomWindow, validateVcomMappings, vcomBranchMeterBindings } from '../selfhost/vcom-provider.mjs';
 
 const H = 3_600_000, F = 300_000;
 const NOW = Date.parse('2026-11-19T12:00:00Z');
@@ -138,7 +138,7 @@ for (const [sourceId, expectedKinds, expectedValue] of [
   assert.equal(result.summary.missingReadings, 0); assert.equal(result.summary.missingSimulationHours, 0);
   assert.equal(result.summary.satelliteGaps, 0); assert.equal(result.summary.remainingIrradianceGaps, 0);
   assert.doesNotMatch(result.summary.warnings.join(' '), /no positive|missing/i);
-  if (sourceId.endsWith('IMP')) assert.ok(result.readings.every(r => r.measurement === 'Other'));
+  if (sourceId.endsWith('IMP')) assert.ok(result.readings.every(r => r.measurement === 'Imported energy'));
   const empty = plan.requests.map(d => chunk(d, ['simulation', 'satellite'].includes(d.kind) ? { data: [] } : d.kind === 'inverterBulk' ? {} : { data: {} }));
   const missing = forWindow(plan, plan.windows[0], empty);
   assert.equal(missing.readings.length, 24); assert.equal(missing.summary.missingReadings, 24);
@@ -175,14 +175,68 @@ test('exclusions size windows and reading admission by included sources, not ful
   assert.equal(plan.windows.length, 365); assert.ok(plan.windows.every(w => Date.parse(w.endUtc) - Date.parse(w.startUtc) === 24 * H));
 });
 
-test('exclusions preserve legacy omitted-property plan hashes, descriptors and normalized replay byte-for-byte', async () => {
-  // Captured before implementation from provider at 1750913e2299d2f10f0935601965b7a540b2d063.
-  const plan = await makePlan();
+test('direction upgrade preserves preexisting plan hashes and normalized replay byte-for-byte', async () => {
+  // Reconstruct the exact pre-upgrade plan and authenticate it against the
+  // historical provider's fixed plan and normalized-window hashes.
+  const plan = clone(await makePlan());
+  const { metadataDigest: _, discoveredAt, ...legacyMetadata } = plan.discovery;
+  for (const source of legacyMetadata.sources) {
+    const measurement = source.kind === 'meter-export' ? 'Energy' : source.kind === 'meter-import' ? 'Other' : source.measurement;
+    source.measurement = measurement;
+    plan.mappings.find(mapping => mapping.sourceId === source.id).measurement = measurement;
+  }
+  plan.discovery = { ...legacyMetadata, discoveredAt, metadataDigest: hash(legacyMetadata) };
+  const { planHash: __, ...body } = plan;
+  plan.planHash = hash(body);
   assert.equal(plan.planHash, '0bbcb9074afc2a93718046312f0b18063fa99a89d381ccbaf5a8e1e5075e5c39');
   assert.equal(hash(plan.requests), '3775b2e76b20868fa9ca873d8fd0643cb0148a156efde8f2509c80c7469381f6');
   assert.ok(plan.mappings.every(m => !Object.hasOwn(m, 'excluded')));
   const replay = clone(plan), result = forWindow(replay, replay.windows[0], clone(chunksFor(plan)));
   assert.equal(createHash('sha256').update(JSON.stringify(result)).digest('hex'), 'bce7b15314716d473506d3db83c01286732f3e3e32bd8cfc7d4112f59fd302b3');
+  const next = planVcomImport({ ...plan, now: NOW });
+  assert.notEqual(next.planHash, plan.planHash);
+  assert.equal(hash(next.requests), hash(plan.requests));
+  assert.equal(next.discovery.sources.find(source => source.kind === 'meter-import').measurement, 'Imported energy');
+});
+
+test('included VCOM meter directions retain physical device ownership', async () => {
+  const f = await fixture();
+  const meter = f.equipment.find(asset => asset.id === 'meter');
+  const deviceId = 'Meter651.1';
+  const second = { id: 'second', type: 'revenue_meter', externalId: 'SecondDevice' };
+  f.equipment.push(second);
+  Object.assign(meter, { externalId: deviceId, name: deviceId, aliases: [deviceId] });
+  assert.deepEqual(vcomBranchMeterBindings(f).exports, [['meter', deviceId]]);
+  for (const physicalId of ['', 'meter651.1', ' Meter651.1 ', 'SecondDevice']) {
+    meter.externalId = physicalId;
+    const result = validateVcomMappings(f);
+    assert.equal(result.valid, false); assert.match(result.issues.join(' '), /VCOM meter Meter651\.1.*physical ID/);
+    assert.deepEqual(vcomBranchMeterBindings(f).exports, []);
+  }
+  meter.externalId = second.externalId = deviceId;
+  assert.match(validateVcomMappings(f).issues.join(' '), /duplicated/);
+  second.externalId = 'SecondDevice';
+  const exp = f.mappings.find(mapping => mapping.sourceId.endsWith('_EXP'));
+  Object.assign(exp, { equipmentId: '', excluded: true });
+  assert.equal(validateVcomMappings(f).ready, true);
+  assert.deepEqual(vcomBranchMeterBindings(f).exports, [], 'valid imports do not manufacture export attribution');
+  meter.externalId = 'replacement';
+  assert.match(validateVcomMappings(f).issues.join(' '), /VCOM meter Meter651\.1.*physical ID replacement/);
+  f.equipment.pop();
+  assert.equal(validateVcomMappings(f).ready, true, 'a sole meter keeps intentional legacy mappings');
+  f.equipment.push(second); meter.externalId = deviceId;
+  Object.assign(exp, { equipmentId: 'meter', excluded: false });
+  const imp = f.mappings.find(mapping => mapping.sourceId.endsWith('_IMP'));
+  imp.equipmentId = 'second';
+  assert.match(validateVcomMappings(f).issues.join(' '), /same VCOM meter/);
+  Object.assign(imp, { equipmentId: '', excluded: true });
+  assert.equal(validateVcomMappings(f).ready, true);
+  for (const source of f.discovery.sources.filter(source => source.kind.startsWith('meter-'))) {
+    const additional = { ...source, id: source.id.replace('Meter651.1', 'SecondDevice'), deviceId: 'SecondDevice' };
+    f.discovery.sources.push(additional);
+    f.mappings.push({ sourceId: additional.id, equipmentId: additional.kind === 'meter-export' ? '' : 'meter', measurement: additional.measurement, ...(additional.kind === 'meter-export' ? { excluded: true } : {}) });
+  }
+  assert.match(validateVcomMappings(f).issues.join(' '), /Distinct VCOM meters/);
 });
 
 // First gate: ordinary populated, complete exporter bundle, no server or credentials.
@@ -203,7 +257,7 @@ test('ordinary full bundle discovers, plans and normalizes every source with can
   const result = forWindow(plan, plan.windows[0], rawChunks);
   assert.equal(canonical(rawChunks), before);
   assert.equal(result.readings.length, 144);
-  for (const [id, measurement, expected] of [['@site', 'Expected Production', 12], ['weather', 'Irradiance', 0], ['inv-1', 'Energy', 2], ['inv-2', 'Energy', 3], ['meter', 'Energy', 5], ['meter', 'Other', -1]]) {
+  for (const [id, measurement, expected] of [['@site', 'Expected Production', 12], ['weather', 'Irradiance', 0], ['inv-1', 'Energy', 2], ['inv-2', 'Energy', 3], ['meter', 'Exported energy', 5], ['meter', 'Imported energy', -1]]) {
     const rows = readingsOf(result, id, measurement); assert.equal(rows.length, 24);
     assert.ok(rows.every(r => r.value === expected && !Object.hasOwn(r, 'channelId')));
     assert.equal(rows[0].timestamp, plan.startUtc); assert.equal(rows.at(-1).timestamp, iso(Date.parse(plan.endUtc) - H));
@@ -585,7 +639,9 @@ test('partial all-zero simulation is numeric zero, while an absent requested ser
   const result = forWindow(plan, plan.windows[0], chunks);
   assert.equal(readingsOf(result, '@site')[0].value, 0);
   assert.equal(qualityOf(result, 'simulation:expected')[0].state, 'partial');
-  assert.ok(readingsOf(result, 'meter', 'Other').every(r => r.value === null));
+  const imports = readingsOf(result, 'meter', 'Imported energy');
+  assert.equal(imports.length, 24);
+  assert.ok(imports.every(r => r.value === null));
 });
 
 test('an advertised but unavailable abbreviation detail remains visible as unsupported', async () => {

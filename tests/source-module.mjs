@@ -1,7 +1,7 @@
 import ts from "typescript";
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
-import { webcrypto } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 
 export function loadSource(path, names = [], bindings = {}, transform = source => source) {
   const original = transform(readFileSync(path, "utf8"), path);
@@ -15,7 +15,7 @@ export function loadSource(path, names = [], bindings = {}, transform = source =
       return ts.visitEachChild(node, visit, context);
     })] },
   }).outputText;
-  const context = vm.createContext({ exports: {}, console, crypto: webcrypto, TextEncoder, TextDecoder,
+  const context = vm.createContext({ exports: {}, console, crypto: webcrypto, createHash, TextEncoder, TextDecoder,
     URL, Request, Response, Headers, Blob, File, ReadableStream, CompressionStream, DecompressionStream, setTimeout, clearTimeout, ...bindings });
   vm.runInContext(output, context);
   return { ...context.exports, ...context.testExports };

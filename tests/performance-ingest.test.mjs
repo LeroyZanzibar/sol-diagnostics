@@ -13,6 +13,35 @@ const stream=text=>()=>new Response(text).body;
 const mapping={timestamp:'time'};
 const signals=[{column:'energy',equipmentId:'meter',measurement:'Energy'}];
 
+test('direction aliases share the legacy export key but import is independent and numeric',()=>{
+ const configured=equipment.map(asset=>({...asset,type:asset.id==='meter'?'revenue_meter':'inverter'}));
+ const t='2026-01-01T00:00Z', opts={equipment:configured,intervalMinutes:60};
+ const rows=normalize([reading(t,2),reading(t,2000,{measurement:'Exported energy',unit:'Wh'}),reading(t,2,{measurement:'M_E_INT_EXP'}),reading(t,-1000,{measurement:'M_E_INT_IMP',unit:'Wh'})],opts).readings;
+ assert.deepEqual(Array.from(rows,r=>[r.channel.id,r.channel.measurement,r.channel.unit,r.value]),[
+  ['["meter","Energy",null]','Energy','kWh',2],['["meter","Imported energy",null]','Imported energy','kWh',-1],
+ ]);
+ assert.throws(()=>normalize([reading(t,2,{measurement:'M_E_INT_IMP',equipmentId:'inv'})],opts),/revenue meter/i);
+ assert.throws(()=>normalize([reading(t,'offline',{measurement:'Imported energy'})],opts),/numeric/i);
+ assert.throws(()=>normalize([reading(t,2),reading(t,2,{measurement:'Exported energy',channelId:'alternate'})],opts),/one.*export/i);
+});
+
+test('CSV directions recognize VCOM headings and reject net or misassigned meter energy',async()=>{
+ const opts={...options,equipment:equipment.map(asset=>({...asset,type:asset.id==='meter'?'revenue_meter':'inverter'})),mapping,intervalMinutes:60};
+ const exportColumn='Meter M_E_INT_EXP [Wh]',importColumn='Meter M_E_INT_IMP [kWh]';
+ const wide=[exportColumn,importColumn].map(column=>({column,equipmentId:'meter',measurement:csv.suggestedMeasurement(column)}));
+ assert.equal(csv.suggestedMeasurement('Meter Imported Energy (Wh)'),'Imported energy');
+ assert.equal(csv.suggestedMeasurement('Meter Exported Energy (Wh)'),'Exported energy');
+ const prepared=await ingest.prepareCsvImport(stream(`time,${exportColumn},${importColumn}\n2026-01-01T00:00Z,1000,-3`),{...opts,signals:wide});
+ assert.deepEqual(Array.from(await collect(prepared.readings),r=>[r.channel.measurement,r.value]),[['Energy',1],['Imported energy',-3]]);
+ await assert.rejects(ingest.prepareCsvImport(stream(`time,${exportColumn},${importColumn}\n2026-01-01T00:00Z,1000,-3`),{...opts,signals:wide.map(s=>({...s,measurement:'Energy'}))}),/import|export/i);
+ await assert.rejects(ingest.prepareCsvImport(stream('time,primary,secondary\n2026-01-01T00:00Z,1,1'),{...opts,signals:[{column:'primary',equipmentId:'meter',measurement:'Energy'},{column:'secondary',equipmentId:'meter',measurement:'Exported energy'}]}),/one interval export/i);
+ await assert.rejects(ingest.prepareCsvImport(stream(`time,${importColumn}\n2026-01-01T00:00Z,-3`),{...opts,signals:[{...wide[1],measurement:'Active power',unit:'kW'}]}),/matching export or import/i);
+ for(const metric of ['Net energy (kWh)','Net Export','Import/export energy','Import/Export','M_E_INT_EXP + M_E_INT_IMP']) {
+  const text=`time,device,metric,value\n2026-01-01T00:00Z,MTR-1,${metric},1`;
+  await assert.rejects(ingest.prepareCsvImport(stream(text),{...opts,mapping:{...mapping,equipment:'device',measurement:'metric',value:'value'},signals:[]}),/ambiguous|net|separate/i);
+ }
+});
+
 test('partial API readings retain null, zero and negative values without inventing omitted channels',()=>{
  const result=normalize([reading('2026-01-01T00:00Z',0),reading('2026-01-01T01:00Z',null),reading('2026-01-01T02:00Z',-2)]);
  assert.equal(result.intervalMinutes,60);assert.deepEqual(Array.from(result.readings,x=>x.value),[0,null,-2]);

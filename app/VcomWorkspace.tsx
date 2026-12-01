@@ -7,7 +7,7 @@ import type { PerformanceCommit, PerformanceDataset, PerformanceImportAudit, Per
 import type { VcomAction, VcomAuthMode, VcomManualJob, VcomMapping, VcomSettingsPublic, VcomSource, VcomWorkspace as Workspace } from "./manual-vcom-types";
 
 export type VcomTab = "data" | "setup" | "mapping" | "activity";
-export type VcomVerifiedData = { dataset: PerformanceDataset; imports: PerformanceImportAudit[]; requiresMigration: boolean };
+export type VcomVerifiedData = { dataset: PerformanceDataset; analysisIntervalMinutes: unknown; imports: PerformanceImportAudit[]; requiresMigration: boolean };
 type Props = {
   siteId: string; activeTab: VcomTab; equipment: EquipmentAsset[]; equipmentLoading: boolean;
   dataset: PerformanceDataset | null; datasetLoading: boolean; datasetError: string; requiresMigration: boolean;
@@ -100,6 +100,7 @@ function mappingsIssue(settings: VcomSettingsPublic | undefined, draft: VcomMapp
   if (!settings?.discovery) return "Test the saved connection before mapping fields.";
   if (draft.length !== settings.discovery.sources.length || new Set(draft.map(m => m.sourceId)).size !== draft.length) return "Include or exclude every discovered source exactly once.";
   const seen = new Set<string>();
+  const meterDestinations = new Map<string, string>(), meterSources = new Map<string, string>();
   for (const source of settings.discovery.sources) {
     const mapping = draft.find(item => item.sourceId === source.id);
     if (!mapping || mapping.measurement !== source.measurement) return "Include or exclude every source with its fixed measurement.";
@@ -110,6 +111,13 @@ function mappingsIssue(settings: VcomSettingsPublic | undefined, draft: VcomMapp
     if (!source.eligible) return "Exclude unsupported sources before saving the field mappings.";
     if (!mapping.equipmentId) return "Assign every included source to its appropriate destination, or exclude it.";
     if (source.kind === "simulation" ? mapping.equipmentId !== "@site" : !destinations(source, equipment).some(asset => asset.id === mapping.equipmentId)) return "A mapped destination is no longer available or has the wrong equipment type.";
+    if ((source.kind === "meter-export" || source.kind === "meter-import") && source.deviceId) {
+      const destination = meterDestinations.get(source.deviceId), device = meterSources.get(mapping.equipmentId);
+      if (destination && destination !== mapping.equipmentId) return "Export and import from the same VCOM meter must map to the same revenue meter.";
+      if (device && device !== source.deviceId) return "Distinct VCOM meters must map to distinct revenue meters.";
+      meterDestinations.set(source.deviceId, mapping.equipmentId);
+      meterSources.set(mapping.equipmentId, source.deviceId);
+    }
     const key = JSON.stringify([mapping.equipmentId, mapping.measurement]);
     if (seen.has(key)) return "Each source needs a distinct equipment and measurement destination.";
     seen.add(key);
@@ -269,7 +277,7 @@ export default function VcomWorkspace(props: Props) {
     const identity = `${receipt.stageId}:${receipt.revisionId}`;
     if (!verifiedReceipts.current.has(identity)) {
       verifiedReceipts.current.add(identity);
-      props.onVerifiedImport({ dataset, imports: data.imports, requiresMigration: Boolean(data.requiresMigration) }, job);
+      props.onVerifiedImport({ dataset, analysisIntervalMinutes: data.analysisIntervalMinutes, imports: data.imports, requiresMigration: Boolean(data.requiresMigration) }, job);
       props.notify(`VCOM performance data applied and verified at revision ${receipt.revision}. Analysis remains manual.`);
     }
   }
@@ -443,7 +451,7 @@ export default function VcomWorkspace(props: Props) {
 
     <section hidden={activeTab !== "mapping"} className="vcom-card" aria-labelledby="vcom-mapping-title">
       <header className="vcom-card-head"><h2 id="vcom-mapping-title">Field mapping</h2><span className="vcom-help">Explicit confirmation required</span></header>
-      <div className="vcom-card-body"><p>Include or exclude each discovered analytical source. Destination suggestions use the CSV equipment matcher; review them and choose Save mappings to confirm. Exclusions affect future imports only, not saved data. Measurements and normalized API units are fixed. Meters remain separate from inverter energy; meter import is Other, not generated Energy.</p>
+      <div className="vcom-card-body"><p>Include or exclude each discovered source. Review the destination suggestions and choose Save mappings to confirm. Map both directions from a VCOM meter to the same revenue meter. At sites with multiple revenue meters, the destination’s Equipment ID / SCADA tag must exactly match the VCOM device ID and be unique among revenue meters. Meter export feeds analysis; imported energy is stored separately and does not reduce export. Exclusions affect future imports only, not saved data.</p>
         {!settings?.discovery ? <p>Test the saved connection in API setup to discover sources.</p> : <>
           <div className="vcom-table-wrap"><table className="vcom-mapping-table"><thead><tr><th>VCOM source / device</th><th>Measurement / unit</th><th>Import</th><th>Destination</th></tr></thead><tbody>{settings.discovery.sources.map(source => {
             const mapping = mappingDraft.find(m => m.sourceId === source.id);
@@ -453,15 +461,16 @@ export default function VcomWorkspace(props: Props) {
             const suggestion = mappingSuggestion(source, equipment);
             return <tr key={source.id} className={excluded ? "vcom-mapping-excluded" : undefined}>
               <td><strong>{source.name}</strong><small>{source.id}</small><small>Device: {source.deviceId ?? "System-level"}</small>{!source.eligible && <p className="vcom-warning">Unsupported: {source.reason || "Source cannot be imported."} Exclude this source to save the remaining mappings.</p>}</td>
-              <td>{source.measurement}<small>{source.unit}</small><small>Upstream: {source.sourceUnit} / {source.aggregation}</small></td>
+              <td>{source.kind === "meter-export" ? "Exported energy" : source.kind === "meter-import" ? "Imported energy" : source.measurement}<small>{source.unit}</small><small>Upstream: {source.sourceUnit} / {source.aggregation}</small></td>
               <td><label className="vcom-include"><input type="checkbox" aria-label={`Include ${source.id}`} checked={!excluded} disabled={!!busy || !!uncertain} onChange={event => setSourceIncluded(source, event.target.checked)} /><span>{excluded ? "Excluded" : "Included"}</span></label></td>
-              <td>{source.kind === "simulation" ? <span>{excluded ? "Not imported" : "Site Expected Production (@site)"}</span> : <select aria-label={`Destination for ${source.id}`} value={mapping?.equipmentId || ""} disabled={excluded || !source.eligible || !!busy || !!uncertain || equipmentLoading} onChange={event => setDestination(source, event.target.value)}><option value="">{excluded ? "Not imported" : "Choose destination"}</option>{destinations(source, equipment).map(asset => <option key={asset.id} value={asset.id}>{asset.name} ({asset.id})</option>)}</select>}
+              <td>{source.kind === "simulation" ? <span>{excluded ? "Not imported" : "Site Expected Production (@site)"}</span> : <select aria-label={`Destination for ${source.id}`} value={mapping?.equipmentId || ""} disabled={excluded || !source.eligible || !!busy || !!uncertain || equipmentLoading} onChange={event => setDestination(source, event.target.value)}><option value="">{excluded ? "Not imported" : "Choose destination"}</option>{destinations(source, equipment).map(asset => <option key={asset.id} value={asset.id}>{asset.name} ({asset.type === "revenue_meter" ? asset.externalId || "No Equipment ID" : asset.id})</option>)}</select>}
                 <small className="vcom-mapping-choice">{manual ? excluded ? "Manual exclusion" : "Manual choice" : saved ? excluded ? "Saved exclusion" : "Saved mapping" : "Suggested mapping"}</small>
                 {excluded ? <small>Not included in future downloads after Save mappings.</small> : manual || saved ? <small>Kept as chosen; automatic matching does not replace this destination.</small> : <small className={`vcom-confidence vcom-confidence-${suggestion.confidence}`}>{suggestion.confidence === "high" ? "High" : suggestion.confidence === "medium" ? "Medium" : "Low"} confidence · {suggestion.reason}. Confirm with Save mappings.</small>}
               </td>
             </tr>;
           })}</tbody></table></div>
           {noIncludedSources && <p className="vcom-warning">No sources included. You can save these exclusions, but downloads remain unavailable until at least one source is included and saved.</p>}
+          {!unsavedMappings && !!settings.mappings.length && !settings.ready && !!settings.issues.length && <ul className="vcom-issues">{settings.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>}
           {unsavedMappings && !noIncludedSources && <p className="vcom-help">Mapping changes are not saved. Choose Save mappings before downloading.</p>}
           <div className="vcom-poa"><h3>Irradiance fallback</h3><p>Satellite irradiance is primary. The combined site irradiance series is authoritative. A selected raw POA sensor only fills satellite gaps; it is not imported as a second analytical irradiance series.</p><label>POA fallback source<select aria-label="POA fallback source" value={selectedPoaSourceId ?? ""} disabled={excludeIrradiance || !!busy || !!uncertain} onChange={event => { if (!excludeIrradiance && !operationBusy.current && !uncertain) setSelectedPoaSourceId(event.target.value || null); }}><option value="">No POA fallback</option>{settings.discovery.poaSensors.map(source => <option key={source.id} value={source.id} disabled={!source.eligible}>{source.name} ({source.deviceId ?? source.id}){!source.eligible ? ` - unsupported: ${source.reason}` : ""}</option>)}</select></label><p className="vcom-help">{excludeIrradiance ? "Irradiance is excluded, so its POA fallback is cleared and disabled." : "Raw satellite and selected POA provenance are retained. No sensor is selected automatically."}</p></div>
           {!!settings.discovery.excludedMeters.length && <details><summary>Excluded meters ({settings.discovery.excludedMeters.length})</summary><ul>{settings.discovery.excludedMeters.map(meter => <li key={meter.id}>{meter.name} ({meter.id}): {meter.reason}</li>)}</ul></details>}

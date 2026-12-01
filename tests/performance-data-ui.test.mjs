@@ -41,10 +41,36 @@ function home(initial={},status='current',ready=true,bindings={}){
   useMaintenanceWindows:()=>({windows:[],retrievedAt:'now',error:''}),XLSX:{...XLSX,writeFile:b=>{book=b;}},...bindings,
  });return {...h,getBook:()=>book};
 }
-const dataset={siteId:'site',revision:2,revisionId:'rev2',timezone:'UTC',intervalMinutes:60,timestampStart:'2026-06-01T00:00:00Z',timestampEnd:'2026-06-30T23:00:00Z',timestampCount:720,readingCount:1400,channelCount:2,createdAt:'2026-06-01',updatedAt:'2026-07-01'};
+const dataset={siteId:'site',revision:2,revisionId:'rev2',timezone:'UTC',intervalMinutes:60,analysisIntervalMinutes:60,timestampStart:'2026-06-01T00:00:00Z',timestampEnd:'2026-06-30T23:00:00Z',timestampCount:720,readingCount:1400,channelCount:2,createdAt:'2026-06-01',updatedAt:'2026-07-01'};
 const preview={siteId:'site',stageId:'stage',previewToken:'token',baseRevision:2,status:'preview',counts:{added:2,overlapping:3,changed:1,identical:2,blankPreserved:1},timestampStart:'2026-06-01T00:00:00Z',timestampEnd:'2026-06-01T01:00:00Z',readingCount:5,channelCount:1,metadata:{fileName:'correction.csv',source:'csv',timezone:'UTC',intervalMinutes:60},samples:[],createdAt:'2026-11-16',expiresAt:'2026-11-17'};
 const uploadProps={sites:[{id:'site',name:'Synthetic site',location:'Test'}],initialSiteId:'site',onBack:noop,notify:noop,onImported:noop};
 function uploads(initial={},bindings={}){const csv=loadSource('app/telemetry-csv.ts',[],{...time});return harness('app/TelemetryUploads.tsx',{siteId:'site',dataset,datasetLoading:false,...initial},{...csv,...bindings});}
+
+test('CSV upload can continue after a different-cadence import-only revision',async()=>{
+ const csv=loadSource('app/telemetry-csv.ts',[],{...time});
+ const headers=['timestamp','East Export kWh','West Export kWh'],rows=[['2026-06-01T00:00:00Z','80','65'],['2026-06-01T01:00:00Z','90','70'],['2026-06-01T02:00:00Z','100','75']];
+ const equipment=['East','West'].map(name=>({id:name,name,externalId:name,type:'revenue_meter',aliases:[],channels:['Energy']}));
+ for (const [storageInterval,knownInterval] of [[120,null],[60,60]]) {
+  let passedCadence;
+  const h=uploads({timezone:'UTC',equipmentLoading:false,equipment},{CsvProcessor:class{
+   async load(){return {headers,rows,rowCount:rows.length};}
+   async validate(mapping,signals,_equipment,zone,convention,interval){passedCadence=interval;return csv.calculateValidation(headers,rows,mapping,signals,zone,convention,interval);}
+   close(){}
+  },fetch:async url=>Response.json(url.startsWith('/api/performance-data')?{dataset:{...dataset,intervalMinutes:storageInterval},analysisIntervalMinutes:knownInterval}:{equipment})});
+  h.render(uploadProps);await h.flush();
+  const file=new File(['fixture'],'hourly.csv');
+  nodes(h.render(uploadProps)).find(n=>n.type==='input'&&n.props.type==='file').props.onChange({target:{files:[file]}});
+  for(let n=0;n<5;n++)await new Promise(resolve=>setImmediate(resolve));
+  await button(h.render(uploadProps),'Continue').props.onClick();
+  await button(h.render(uploadProps),'Continue').props.onClick();
+  assert.equal(h.state.validation?.intervalMinutes,60);
+  assert.equal(h.state.validation?.errors,0);
+  assert.equal(passedCadence,knownInterval??undefined);
+  await button(h.render(uploadProps),'Continue').props.onClick();
+  assert.equal(h.state.step,4);
+  h.dispose();
+ }
+});
 
 test('first analysis is explicit and a saved unpublished run is accessible without restarting it',async()=>{
  const calls=[],h=home({},'unknown',true,{fetch:async(url,options)=>{calls.push([url,options]);return Response.json({processing:true});}});

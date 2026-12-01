@@ -3,6 +3,8 @@ import { getPerformanceStoreManager, type PerformancePreview, type SitePerforman
 import { depotCleanupInProgress } from "../../../db/depot-performance-cleanup";
 import { prepareJsonImport, prepareCsvImport, observationTimePredicate, PerformanceValidationError, type IngestEquipment, type IncomingReading, type CsvSignal } from "../../performance-ingest";
 import type { TimestampConvention } from "../../telemetry-time";
+import { branchMeterSources } from "./analysis";
+import { vcomBranchMeterBindings, type VcomPlan } from "../../../selfhost/vcom-provider.mjs";
 
 export class PerformanceConflictError extends Error {
   readonly status = 409;
@@ -71,19 +73,27 @@ export async function loadPerformanceContext(siteId: string) {
   return { siteId, site, equipment, modelSnapshot, modelRevision, store, dataset, legacyImport, requiresMigration: !!legacyImport && dataset.revision === 0 };
 }
 export type PerformanceContext = Awaited<ReturnType<typeof loadPerformanceContext>>;
+function stageOptions(context: PerformanceContext, attributeBranchExport: boolean) {
+  const meters = branchMeterSources(context.equipment);
+  return { expectedRevision: context.dataset.revision, revenueMeterIds: [...meters.keys()],
+    ...(attributeBranchExport && meters.size > 1 ? {branchExportMeterSources: [...meters].filter(([, physicalId]) => !!physicalId)} : {}) };
+}
 export async function assertPerformanceWritable(context: PerformanceContext, migration = false) {
   if (await depotCleanupInProgress(getDatabaseBinding(), context.siteId)) throw new PerformanceConflictError("Depot performance data is being removed. Retry the upload after cleanup completes.", "maintenance");
   if (context.requiresMigration && !migration) throw new PerformanceConflictError("Migrate the retained CSV first, before uploading unrelated new readings.", "migration-required");
 }
-function existingCadence(context: PerformanceContext) {
-  // A snow-only dataset may have no interval observations; do not anchor its
-  // subsequent interval grid to the earliest snow event.
+export function existingCadence(context: PerformanceContext) {
+  // Import-only storage cannot set the duration or phase of future analytical
+  // intervals. Asynchronous snow rows also cannot anchor the grid phase.
   const isObservation = observationTimePredicate(context.equipment);
   let gridTimestamp: string | undefined;
+  let knownIntervalMinutes: number | undefined;
   if (context.dataset.revision) for (const reading of context.store.rows(context.dataset.revision)) {
+    if (reading.channel.measurement === "Imported energy") continue;
+    knownIntervalMinutes = context.dataset.intervalMinutes;
     if (!isObservation(reading)) { gridTimestamp = reading.timestamp; break; }
   }
-  return { knownIntervalMinutes: context.dataset.revision ? context.dataset.intervalMinutes : undefined, gridTimestamp };
+  return { knownIntervalMinutes, gridTimestamp };
 }
 async function verifyPreviewContext(context: PerformanceContext, preview: PerformancePreview) {
   const fresh = await loadPerformanceContext(context.siteId);
@@ -101,13 +111,13 @@ export async function previewPerformanceJson(payload: Record<string, unknown>) {
     intervalMinutes: payload.intervalMinutes as number | undefined, ...existingCadence(context), readings: payload.readings as IncomingReading[] });
   const fileName = payload.fileName === undefined ? "API readings" : requiredText(payload.fileName, "file name");
   const preview = await context.store.stage({ source: "api", fileName, timezone, intervalMinutes: prepared.intervalMinutes,
-    sourceTimestampConvention: payload.timestampConvention as TimestampConvention, modelRevision: context.modelRevision }, prepared.readings, { expectedRevision: context.dataset.revision });
+    sourceTimestampConvention: payload.timestampConvention as TimestampConvention, modelRevision: context.modelRevision }, prepared.readings, stageOptions(context, true));
   return verifyPreviewContext(context, preview);
 }
 /** Provider-owned batches share ONE pinned grid and one atomic staged preview.
  * This independent job limit never changes public HTTP JSON admission. */
 export async function previewPerformanceProvider(context: PerformanceContext,
-  input: { timezone: string; gridTimestamp: string; sourceImportId: string; originalObjectKey: string },
+  input: { timezone: string; gridTimestamp: string; sourceImportId: string; originalObjectKey: string; branchExportMeterSources: PerformancePreview["metadata"]["branchExportMeterSources"] },
   batches: AsyncIterable<IncomingReading[]>, assertCurrent: () => void) {
   await assertPerformanceWritable(context);
   const cadence = existingCadence(context), gridTimestamp = cadence.gridTimestamp || input.gridTimestamp;
@@ -128,7 +138,8 @@ export async function previewPerformanceProvider(context: PerformanceContext,
   }
   const preview = await context.store.stage({ source: "api", fileName: "Manual VCOM import", timezone: input.timezone,
     intervalMinutes: 60, sourceTimestampConvention: "start", modelRevision: context.modelRevision,
-    sourceImportId: input.sourceImportId, originalObjectKey: input.originalObjectKey }, readings(), { expectedRevision: context.dataset.revision });
+    sourceImportId: input.sourceImportId, originalObjectKey: input.originalObjectKey }, readings(),
+    {...stageOptions(context, false), branchExportMeterSources: input.branchExportMeterSources});
   try { assertCurrent(); return await verifyPreviewContext(context, preview); }
   catch (error) { context.store.cancel(preview.stageId); throw error; }
 }
@@ -143,12 +154,12 @@ export async function previewPerformanceCsv(context: PerformanceContext, input: 
     return object.body;
   };
   const prepared = await prepareCsvImport(open, { equipment: context.equipment, timezone: input.timezone, timestampConvention: convention as TimestampConvention,
-    mapping: input.mapping, signals: input.equipmentMapping.signals || [], intervalMinutes: input.intervalMinutes, ...existingCadence(context) });
+    mapping: input.mapping, signals: input.equipmentMapping.signals || [], intervalMinutes: input.intervalMinutes, ...existingCadence(context), retainedMigration: source === "migration" });
   const fresh = await loadPerformanceContext(context.siteId);
   if (fresh.modelRevision !== context.modelRevision || fresh.dataset.revision !== context.dataset.revision) throw new PerformanceConflictError("The model or saved data changed while parsing. Create a fresh preview.", "stale-preview");
   const preview = await context.store.stage({ source, fileName: input.fileName, timezone: input.timezone, intervalMinutes: prepared.intervalMinutes,
     modelRevision: context.modelRevision, sourceTimestampConvention: convention as TimestampConvention, originalObjectKey: objectKey,
-    ...(sourceImportId ? { sourceImportId } : {}) }, prepared.readings, { expectedRevision: context.dataset.revision });
+    ...(sourceImportId ? { sourceImportId } : {}) }, prepared.readings, stageOptions(context, source === "csv"));
   return verifyPreviewContext(context, preview);
 }
 const migrationPreviews = new WeakMap<SitePerformanceStore, Map<string, string>>();
@@ -207,17 +218,22 @@ export async function commitPerformancePreview(payload: Record<string, unknown>,
   return withPerformanceConfiguration(siteId, (live, read) => {
     const current = fresh.store.preview(stageId);
     if (current.status !== "committed") {
+      if (performanceModelSnapshot(live.site, live.configured) !== fresh.modelSnapshot) throw new PerformanceConflictError("The site model changed while validating approval. Create a fresh preview.", "stale-preview");
       if (current.metadata.sourceImportId?.startsWith("vcom:")) {
         const jobId = current.metadata.sourceImportId.slice(5);
-        const saved = read.first<{ generation: number; currentGeneration: number; stageId: string; status: string }>(
-          `SELECT j.generation, s.generation AS currentGeneration, j.stage_id AS stageId, j.status
+        const saved = read.first<{ generation: number; currentGeneration: number; stageId: string; status: string; plan: string }>(
+          `SELECT j.generation, s.generation AS currentGeneration, j.stage_id AS stageId, j.status, j.plan
            FROM vcom_manual_jobs j JOIN vcom_site_settings s ON s.site_id=j.site_id WHERE j.id=? AND j.site_id=?`, jobId, siteId);
         if (payload.manualVcomJobId !== jobId || !saved || saved.generation !== saved.currentGeneration ||
             saved.stageId !== stageId || saved.status !== "awaiting_approval") {
           throw new PerformanceConflictError("This exact manual VCOM job and preview must be approved from its current workspace.", "stale-vcom-approval");
         }
+        // A pending preview from an older writer may already have pinned the
+        // replacement model while still targeting its predecessor's device.
+        const plan: VcomPlan = JSON.parse(saved.plan);
+        const {issues} = vcomBranchMeterBindings({discovery: plan.discovery, mappings: plan.mappings, equipment: fresh.equipment});
+        if (issues.length) throw new PerformanceConflictError(issues.join(" ").slice(0, 2000), "stale-meter-mapping");
       }
-      if (performanceModelSnapshot(live.site, live.configured) !== fresh.modelSnapshot) throw new PerformanceConflictError("The site model changed while validating approval. Create a fresh preview.", "stale-preview");
       if (live.legacyImport && fresh.store.describe().revision === 0 && current.metadata.source !== "migration") throw new PerformanceConflictError("Migrate the retained CSV before committing new readings.", "migration-required");
       if (current.metadata.source === "migration" &&
           (live.legacyImport?.id !== current.metadata.sourceImportId || live.legacyImport?.objectKey !== current.metadata.originalObjectKey)) {

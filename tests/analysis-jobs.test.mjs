@@ -225,6 +225,100 @@ function publicationClients(f) {
   const reviews=loadSource('app/api/issue-reviews/route.ts',[],{...bindings,...saved,...service,blankReview:review.blankReview});
   return {saved,reviews};
 }
+
+test('committed branch export follows the physical meter, not a reused array node', async t => {
+  const root=mkdtempSync(join(tmpdir(),'physical-branch-owner-'));
+  const schema=loadSource('db/schema.ts',[],{sql,...sqliteCore}),capacity=modelCapacityBindings();
+  const csv=loadSource('app/telemetry-csv.ts',[],{...time,...capacity});
+  const ingest=loadSource('app/performance-ingest.ts',[],{...time,...csv});
+  const multi=loadSource('app/api/performance-summary/multi-meter.ts',[],{...capacity,...causes});
+  let db,bucket,manager,store,orm;
+  function open(){
+    db=new LocalDatabase(join(root,'shared.sqlite'),'drizzle');bucket=new LocalBucket(db,join(root,'objects'));
+    manager=new PerformanceStoreManager(join(root,'performance'));store=manager.site('site');orm=drizzle(db);
+  }
+  function close(){manager.close();db.close();}
+  function reopen(){close();open();}
+  open();t.after(()=>{close();rmSync(root,{recursive:true,force:true});});
+  await orm.insert(schema.siteSettings).values({id:'site',name:'Two physical meters'});
+  const {branchMeterSources}=loadSource('app/api/performance-data/analysis.ts');
+  const dependencies={...time,...csv,...ingest,...cleanup,branchMeterSources,getPerformanceStoreManager:()=>manager,
+    getDatabaseBinding:()=>db,getBucketBinding:()=>bucket,getDb:()=>orm};
+  const service=loadSource('app/api/performance-data/service.ts',[],dependencies);
+  const imports=loadSource('app/api/performance-data/route.ts',[],{...dependencies,...service});
+  const exportApi=loadSource('app/api/performance-data/export/route.ts',[],service);
+  const equipmentApi=loadSource('app/api/equipment/route.ts',[],{...dependencies,...schema,...capacity,asc,eq,inArray});
+  const send=async (handler,path,method,body,status=200)=>{
+    const response=await handler(new Request(`https://test/api/${path}`,{method,headers:{'content-type':'application/json','oai-authenticated-user-id':'test'},body:JSON.stringify(body)}));
+    const data=await response.json();assert.equal(response.status,status,JSON.stringify(data));return data;
+  };
+  const assets=['east','west'].flatMap((id,i)=>[
+    {id,name:id,type:'revenue_meter',externalId:i?'B':'A'},
+    {id:`${id}-tx`,name:`${id} transformer`,externalId:`${id}-tx`,type:'transformer',parentId:id,nameplateKva:'100'},
+    {id:`${id}-inv`,name:`${id} inverter`,externalId:`${id}-inv`,type:'inverter',parentId:`${id}-tx`,acRatedCapacityKw:'100'},
+    {id:`${id}-pv`,name:`${id} modules`,externalId:`${id}-pv`,type:'module_group',parentId:`${id}-inv`,moduleRatedCapacityW:'500',quantity:200},
+  ]);
+  const array=async (externalId,name)=>{
+    const saved=await send(equipmentApi.PUT,'equipment','PUT',{siteId:'site',verified:true,equipment:[{...assets[0],externalId,name},...assets.slice(1)]});
+    assert.equal(saved.verified,true);assert.deepEqual(saved.equipment.filter(x=>x.type==='revenue_meter').map(x=>[x.id,x.externalId]),[['east',externalId],['west','B']]);
+  };
+  const row=(equipmentId,value,measurement='Energy')=>({timestamp:'2026-06-01T12:00:00.000Z',equipmentId,measurement,value});
+  const preview=async (readings,extra={})=>(await send(imports.POST,'performance-data','POST',{action:'preview',siteId:'site',timezone:'UTC',timestampConvention:'start',intervalMinutes:60,readings,...extra})).preview;
+  const commit=(p,approveOverlap=false,status=200)=>send(imports.POST,'performance-data','POST',{action:'commit',siteId:'site',stageId:p.stageId,previewToken:p.previewToken,approveOverlap},status);
+  const download=async()=>{
+    const response=await exportApi.GET(new Request('https://test/api/performance-data/export?siteId=site'));
+    assert.equal(response.status,200);return response.text();
+  };
+  async function run(){
+    const equipment=await orm.select().from(schema.equipmentAssets).where(eq(schema.equipmentAssets.siteId,'site'));
+    const data=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store));
+    const f={...(await analysisApi('',equipment,data.performanceAnalysisInput('site'),null,store,{db,bucket,bindings:{...schema,...multi,...csv,eq,desc,getDb:()=>orm}})),data};
+    const result=await finish(f);
+    assert.equal(result.hasData,true,JSON.stringify(result));
+    const runId=result.issueDatabase.analysisRunId;
+    assert.equal(db.sqlite.prepare('SELECT status FROM analysis_runs WHERE id=?').get(runId).status,'completed');
+    return {runId,coverage:result.summary.exportCoverage};
+  }
+  const coverage=({days:[day]})=>[day.measuredExportKwh,day.knownExportKwh,day.completeMeasuredIntervals,day.partialIntervals,day.estimatedExportKwh];
+
+  await array('A','East original');
+  const first=await preview([row('east',40),row('west',60,'M_E_INT_EXP'),row('@site',130,'Expected Production')]);
+  await commit(first);
+  const raw=await download(),before=await run();
+  assert.deepEqual(coverage(before.coverage),[100,100,1,0,0]);
+  const beforeProvenance=store.analysis(before.runId);
+  const oldBytes=async()=>Buffer.from(await(await bucket.get(`analysis/site/jobs/${before.runId}/result.json`)).arrayBuffer());
+  const original=await oldBytes();
+
+  await array('A','East display rename');reopen();
+  const renamed=await run();assert.deepEqual(coverage(renamed.coverage),[100,100,1,0,0]);
+  const stale=await preview([row('east',40)]);
+  await array('C','East replacement');reopen();
+  const rejected=await commit(stale,true,409);assert.match(rejected.error,/model|changed/i);
+  const changed=await run();
+  assert.deepEqual(coverage(changed.coverage),[60,60,0,1,0],'only unchanged physical meter B is still measured');
+  assert.equal(await download(),raw,'model edits do not alter the canonical download');
+  assert.equal(store.describe().revision,1);
+  assert.deepEqual(store.analysis(before.runId),beforeProvenance);
+  const oldData=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store));
+  const {saved}=publicationClients({data:oldData,db,bucket});
+  const history=loadSource('app/api/analysis-history/route.ts',[],{...capacity,...oldData,...saved,...checkpointStorage});
+  const historical=await send(history.GET,`analysis-history?siteId=site&runId=${before.runId}`,'GET');
+  assert.equal(historical.historical,true);assert.deepEqual(historical.summary.exportCoverage,before.coverage);
+  assert.deepEqual(await oldBytes(),original);
+
+  const correction=await preview([row('east',40)],{branchExportMeterSources:[['east','forged']],branchExportMeterIds:['west']});
+  assert.equal(correction.counts.identical,1);
+  await commit(correction,true);reopen();
+  const corrected=await run();assert.deepEqual(coverage(corrected.coverage),[100,100,1,0,0]);
+  assert.equal(await download(),raw,'approved identical write changes proof, not raw values');
+  const owners=[...store.reportingRows()].filter(x=>x.channel.measurement==='Energy');
+  assert.deepEqual(owners.map(x=>[x.channel.equipmentId,x.owner.revision,x.owner.metadata.branchExportMeterSources]),[
+    ['east',2,[['east','C']]],['west',1,[['east','A'],['west','B']]],
+  ]);
+  t.diagnostic(JSON.stringify({before:coverage(before.coverage),afterRename:coverage(renamed.coverage),afterReplacement:coverage(changed.coverage),historical:coverage(historical.summary.exportCoverage),afterIdenticalCorrection:coverage(corrected.coverage),canonicalDownloadUnchanged:true}));
+});
+
 async function retainedSnapshot(f,runId) {
   const bytes=async name=>Buffer.from(await(await f.bucket.get(`analysis/site/jobs/${runId}/${name}.json`)).arrayBuffer());
   return {
@@ -604,6 +698,104 @@ test('staged transformer analysis retains branch settings without capping site e
   const saved=await (await f.request()).json();assert.equal(saved.cacheStatus,'stored');
   assert.equal(saved.methodology.transformerLimits.branches[0].overrideEnabled,true);
   assert.equal(f.objects.get(record.objectKey).text,csv);
+});
+
+test('multi-meter staged publication retains partial coverage and branch/site loss identities',async()=>{
+  const model=modelCapacityBindings();
+  const bindings={...loadSource('app/api/performance-summary/multi-meter.ts',[],{...model,...causes}),...loadSource('app/telemetry-csv.ts')};
+  const equipment=[
+    {id:'east',type:'revenue_meter'},{id:'west',type:'revenue_meter',acLineLossPercent:'10'},
+    {id:'east-i',type:'inverter',parentId:'east',acRatedCapacityKw:'200'},
+    {id:'west-i',type:'inverter',parentId:'west',acRatedCapacityKw:'200'},
+  ].map(a=>({...a,name:a.id,externalId:a.id,aliases:'[]',updatedAt:'2026-11-30'}));
+  const signals=[['meter:east:M_E_INT_EXP','east','Energy'],['west-power-only','west','Active power'],['west M_E_INT_IMP','west','Energy'],
+    ['Site combined export energy','east','Energy'],['east-inv','east-i','Energy'],['west-inv','west-i','Energy'],
+    ['branch-expectation','west','Expected Production'],['sun','east','Irradiance']]
+    .map(([column,equipmentId,measurement])=>({column,equipmentId,measurement}));
+  const record={id:'two-meter',siteId:'site',objectKey:'two-meter.csv',rowCount:3,timezone:'America/New_York',
+    validation:JSON.stringify({interval:'1 hour'}),mapping:JSON.stringify({roles:{timestamp:'time',expectedProduction:'expected'},equipment:{signals}})};
+  const csv=['time,meter:east:M_E_INT_EXP,west-power-only,west M_E_INT_IMP,Site combined export energy,east-inv,west-inv,branch-expectation,sun,expected',
+    '2025-07-01T12:00:00Z,40,80,15,150,40,,99,600,100',
+    '2025-07-01T13:00:00Z,0,80,15,150,0,20,99,600,100',
+    '2025-07-02T12:00:00Z,0,80,15,150,0,0,99,600,'].join('\n');
+  const f=await analysisApi(csv,equipment,record,null,null,{bindings});
+  const result=await finish(f);
+  assert.equal(result.methodology.calculationVersion,30);
+  const {summary:{exportCoverage},analysis}=result;
+  assert.equal(exportCoverage.meterCount,2);
+  assert.equal(exportCoverage.days[0].partialIntervals>=1,true);
+  assert.equal(exportCoverage.days[0].completeEstimatedIntervals,1);
+  assert.equal(exportCoverage.days[0].knownExportKwh,58);
+  assert.equal(exportCoverage.days[0].comparableActualKwh,18);
+  assert.equal(exportCoverage.days[0].comparableExpectedKwh,100);
+  assert.equal(exportCoverage.days[1].comparableIntervals,0);
+  assert.equal(analysis.totalLossKwh,82);
+  const counted=analysis.issues.filter(i=>i.estimatedLossKwh!==null);
+  assert.deepEqual(counted.map(i=>[i.equipmentId,i.estimatedLossKwh]),[['@site',82]]);
+  assert.ok(analysis.issues.some(i=>i.equipmentId==='east' && i.type==='Partial site outage' && i.estimatedLossKwh===null));
+  assert.ok(analysis.issues.some(i=>i.type==='Site outage' && i.actualEnergyKwh===0 && i.expectedEnergyKwh===null));
+  assert.equal(f.db.sqlite.prepare('SELECT SUM(estimated_loss_kwh) AS loss FROM performance_issue_occurrences').get().loss,82);
+  const cached=await (await browse(f)).json();
+  assert.equal(cached.cacheStatus,'stored');
+  assert.deepEqual(cached.summary.exportCoverage,exportCoverage);
+  const historical=await (await browse(f,`&attemptId=${result.issueDatabase.analysisRunId}`)).json();
+  assert.deepEqual(historical.summary.exportCoverage,exportCoverage);
+  const detail=await (await browse(f,`&issueId=${encodeURIComponent(counted[0].id)}`)).json();
+  assert.equal(detail.issue.evidence.intervalLosses[0].countedLossKwh,82);
+  f.db.sqlite.close();
+});
+
+test('multi-meter analysis distinguishes invalid inverter telemetry from observed zero',async t=>{
+  const model=modelCapacityBindings();
+  const bindings={...loadSource('app/api/performance-summary/multi-meter.ts',[],{...model,...causes}),...loadSource('app/telemetry-csv.ts')};
+  const equipment=[
+    {id:'east',type:'revenue_meter'},{id:'west',type:'revenue_meter',acLineLossPercent:'10'},
+    {id:'east-i',type:'inverter',parentId:'east',acRatedCapacityKw:'200'},
+    {id:'west-i',type:'inverter',parentId:'west',acRatedCapacityKw:'200'},
+  ].map(a=>({...a,name:a.id,externalId:a.id,aliases:'[]'}));
+  const timestamp=i=>`2025-07-01T${12+i}:00:00.000Z`;
+  for(const measurement of ['Energy','Active power']) for(const canonical of [true,false]) {
+    await t.test(`${canonical?'canonical revision':'retained CSV'}: ${measurement}`,async t=>{
+      // East is genuinely down in the first two intervals; only the second
+      // also has valid zero from West's inverter and supports a site outage.
+      const samples=[[0,0,-20],[0,0,0],[40,40,20],...(!canonical?[[30,30,'Infinity'],[20,20,'","']]:[])];
+      const unit=measurement==='Energy'?'kWh':'kW';
+      const store=canonical?versionedStore(samples.flatMap(([east,eastInverter,westInverter],i)=>[
+        ['east','Energy','kWh',east],['east-i','Energy','kWh',eastInverter],['west-i',measurement,unit,westInverter],
+        ['east','POA irradiance','W/m2',600],['@site','Expected Production','kWh',100],
+      ].map(([equipmentId,measurement,unit,value])=>({timestamp:timestamp(i),channel:{id:JSON.stringify([equipmentId,measurement,equipmentId==='east' && measurement==='Energy' ? 'meter:east:M_E_INT_EXP' : null]),equipmentId,measurement,unit},value})))):null;
+      const signals=[['meter:east:M_E_INT_EXP','east','Energy'],['east-inv-kwh','east-i','Energy'],[`${unit} west-inv`,'west-i',measurement],['sun','east','POA irradiance']]
+        .map(([column,equipmentId,measurement])=>({column,equipmentId,measurement}));
+      const legacy={id:'two-meter-invalid',siteId:'site',objectKey:'two-meter-invalid.csv',rowCount:samples.length,timezone:'UTC',
+        validation:JSON.stringify({intervalMinutes:60}),mapping:JSON.stringify({roles:{timestamp:'time',expectedProduction:'expected'},equipment:{signals}})};
+      const data=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store));
+      const record=canonical?data.performanceAnalysisInput('site'):legacy;
+      const csv=[`time,meter:east:M_E_INT_EXP,east-inv-kwh,${unit} west-inv,sun,expected`,
+        ...samples.map((values,i)=>[timestamp(i),...values,600,100].join(','))].join('\n');
+      const f=await analysisApi(csv,equipment,record,null,store,{bindings});
+      t.after(()=>f.db.sqlite.close());
+      const {summary,analysis,issueDatabase}=await finish(f);
+      const counted=analysis.issues.filter(i=>i.estimatedLossKwh!==null);
+      assert.deepEqual(counted.map(i=>[i.type,i.startDateTime,i.actualEnergyKwh,i.estimatedLossKwh]),[['Site outage',timestamp(1),0,100]]);
+      assert.equal(analysis.totalLossKwh,100);
+      const day=summary.exportCoverage.days[0];
+      assert.equal(day.partialIntervals,canonical?1:3);
+      assert.equal(day.completeEstimatedIntervals,2);
+      assert.equal(day.comparableIntervals,2);
+      assert.equal(day.comparableExpectedKwh,200);
+      assert.equal(day.comparableActualKwh,58);
+      assert.equal(day.knownExportKwh,canonical?58:108);
+      assert.equal(day.estimatedExportKwh,18);
+      const first=analysis.issues.filter(i=>i.startDateTime===timestamp(0));
+      assert.deepEqual(first.map(i=>[i.equipmentId,i.type,i.actualEnergyKwh,i.estimatedLossKwh]),[
+        ['east','Partial site outage',0,null],['west','Communication issue',null,null],
+      ]);
+      const detail=await (await browse(f,`&attemptId=${issueDatabase.analysisRunId}&issueId=${encodeURIComponent(counted[0].id)}`)).json();
+      assert.deepEqual(detail.issue.evidence.intervalLosses.map(p=>[p.timestamp,p.countedLossKwh]),[[timestamp(1),100]]);
+      if(store) assert.equal([...store.rows()].find(r=>r.timestamp===timestamp(0)&&r.channel.equipmentId==='west-i').value,-20);
+      else assert.equal(f.objects.get(record.objectKey).text,csv);
+    });
+  }
 });
 
 // Seed the real save checkpoint with many distinct findings so this checks the

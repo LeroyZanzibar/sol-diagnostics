@@ -100,12 +100,12 @@ export function modelDcCapacity(assets){
   const byId=new Map(assets.map(a=>[a.id,a]));
   if(byId.size!==assets.length)return unavailable('the saved model has duplicate equipment identities.');
   const meters=assets.filter(a=>a.type==='revenue_meter'),inverters=assets.filter(a=>a.type==='inverter'),modules=assets.filter(a=>a.type==='module_group');
-  if(meters.length!==1||meters[0].parentId)return unavailable('connect the model to one root revenue meter.');
+  if(!meters.length||meters.some(a=>a.parentId))return unavailable('configure at least one revenue meter, with no parent on any meter.');
   if(!inverters.length||!modules.length)return unavailable('configure modules for every connected inverter.');
-  for(const a of assets.filter(a=>a.type==='transformer'))if(byId.get(a.parentId)?.type!=='revenue_meter')return unavailable('connect every transformer to the revenue meter.');
+  for(const a of assets.filter(a=>a.type==='transformer'))if(byId.get(a.parentId)?.type!=='revenue_meter')return unavailable('connect every transformer to a revenue meter.');
   for(const a of inverters){
     const parent=byId.get(a.parentId);
-    if(!parent||!['revenue_meter','transformer'].includes(parent.type))return unavailable('connect every inverter to the revenue meter, directly or through a transformer.');
+    if(!parent||!['revenue_meter','transformer'].includes(parent.type))return unavailable('connect every inverter to a revenue meter, directly or through a transformer.');
   }
   let total=fraction('0');const populated=new Set();
   for(const a of modules){
