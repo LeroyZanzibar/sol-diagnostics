@@ -1,6 +1,8 @@
 # Changelog
 
-## 2026.12.01.1 — pending publication
+## 2026.12.01.1 — published December 1, 2026
+
+Published source `f226c3cf98346dc3bd5f4e9a9adb44465278212b` as `v2026.12.01.1`. Merged-main run `46721881750` and tag run `46723176864` passed. Tag CI passed 1,237 tests, with one browser test skipped there and passed in the local Chromium suite. Native AMD64 and ARM64 image and persistence smoke tests and anonymous downloads passed. The verified public index is `sha256:ed806d04b9e55613995f148a25c133a11661faf617b0b012c507f244e3b07d34`. Both release assets were anonymously downloaded and byte-verified. This documentation does not move the tag or replace images. Installed-app deployment is a separate operation.
 
 - Automatically refresh saved ROC monitoring statuses every 15 minutes while the page is visible and promptly when returning to it, without reloading the page or triggering extra VCOM acquisition.
 - Preserve the map, camera, filters, panels and selected site during status updates. Keep manual Refresh, bounded requests and retained evidence during temporary errors.
