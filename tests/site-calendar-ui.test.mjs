@@ -17,7 +17,7 @@ test('review dialog loads the site calendar and preserves either DST-fold instan
 
 test('unresolved review location displays retained history with an explicit historical-calendar notice',async()=>{
  const h=harness('app/IssueReviewDialog.tsx',{}, {...reviewTime,document:{body:{style:{overflow:''}},activeElement:null},window:{addEventListener:noop,removeEventListener:noop},fetch:async()=>Response.json({timezone:'UTC',siteTimezone:{status:'unresolved',reason:'Save the exact site location.'},review:{version:1,state:review.blankReview(finding('fold'))},issueEndDateTime:'2026-11-01T10:00:00Z',audit:[]})});
- const props={siteId:'site',runId:'retained',issueId:'old',onClose:noop,onSaved:noop};h.render(props);await h.flush();assert.match(html(h.render(props)),/Retained review shown in UTC/);h.dispose();
+ const props={siteId:'site',runId:'retained',issueId:'old',onClose:noop,onSaved:noop};h.render(props);await h.flush();const tree=h.render(props);assert.match(html(tree),/Retained review shown in UTC/);assert.equal(nodes(tree).find(n=>n.type==='select'&&html(n).includes('<option>Resolved</option>')).props.disabled,true);h.dispose();
 });
 
 function providerClient(timezone){

@@ -26,7 +26,7 @@ export default function IssueReviewDialog({siteId,runId,issueId,name,onClose,onS
   fetch(url,{signal:c.signal}).then(async r=>{
    const d=await r.json();if(!r.ok)throw new Error(d.error);if(c.signal.aborted)return;
    const zone=reviewTimezone(d.timezone),saved=d.review.state as ReviewState;
-   setCalendarNotice(d.siteTimezone?.status==='unresolved'?`${d.siteTimezone.reason} Retained review shown in ${d.timezone||'UTC timestamp reference'}; this is not a resolved site calendar.`:'');
+   setCalendarNotice(d.siteTimezone?.status==='unresolved'?`${d.siteTimezone.reason} Retained review shown in ${d.timezone||'UTC timestamp reference'}; this is not a resolved site calendar. Save exact site coordinates before changing resolution dates.`:'');
    const legacy=operationalCauses.includes(saved.classification as typeof operationalCauses[number])?'':saved.classification;
    const dismissal=saved.dismissalReason||(d.audit||[]).find((a:Audit)=>JSON.parse(a.state).status==='Dismissed'&&a.note)?.note||'';
    setReview(d.review);setState({...saved,dismissalReason:dismissal,classification:legacy&&!readOnly?'Unknown':saved.classification});
@@ -96,9 +96,9 @@ export default function IssueReviewDialog({siteId,runId,issueId,name,onClose,onS
     <div className="review-form-grid">
      <label>Finding status<select value={state.status} onChange={e=>setState({...state,status:e.target.value})}>{reviewStatuses.map(v=><option key={v}>{v}</option>)}</select></label>
      <label>Operational classification{legacyClassification&&readOnly?<input readOnly value={legacyClassification}/>:<select value={state.classification} onChange={e=>setState({...state,classification:e.target.value})}>{operationalCauses.map(v=><option key={v}>{v}</option>)}</select>}</label>
-     <label>Resolution<select value={state.resolution} onChange={e=>changeResolution(e.target.value)}><option>Open</option><option>Resolved</option></select></label>
-     {state.resolution==='Resolved'&&<label>Resolved at ({timezone})<input type="datetime-local" step={resolvedLocal.includes('.')?'0.001':'1'} value={resolvedLocal} onChange={e=>changeResolutionTime(e.target.value)} aria-invalid={!!timeError} aria-describedby="resolution-time-help"/></label>}
-     {state.resolution==='Resolved'&&timeOptions.length>1&&<label>Time occurrence<select value={state.resolvedAt} onChange={e=>setState({...state,resolvedAt:e.target.value})}><option value="" disabled>Choose an occurrence</option>{timeOptions.map(option=><option key={option.timestamp} value={option.timestamp}>{option.label}</option>)}</select></label>}
+     <label>Resolution<select disabled={!!calendarNotice} value={state.resolution} onChange={e=>changeResolution(e.target.value)}><option>Open</option><option>Resolved</option></select></label>
+     {state.resolution==='Resolved'&&<label>Resolved at ({timezone})<input disabled={!!calendarNotice} type="datetime-local" step={resolvedLocal.includes('.')?'0.001':'1'} value={resolvedLocal} onChange={e=>changeResolutionTime(e.target.value)} aria-invalid={!!timeError} aria-describedby="resolution-time-help"/></label>}
+     {state.resolution==='Resolved'&&timeOptions.length>1&&<label>Time occurrence<select disabled={!!calendarNotice} value={state.resolvedAt} onChange={e=>setState({...state,resolvedAt:e.target.value})}><option value="" disabled>Choose an occurrence</option>{timeOptions.map(option=><option key={option.timestamp} value={option.timestamp}>{option.label}</option>)}</select></label>}
     </div>
     {state.status==='Dismissed'&&<div className="review-reason"><label>Dismissal reason<select ref={dismissControl} value={dismissReason} onChange={e=>{const value=e.target.value;setDismissReason(value);setState({...state,dismissalReason:value==='Other'?'':value});}}><option value="">Choose a reason</option>{dismissalReasons.map(v=><option key={v}>{v}</option>)}</select></label>{dismissReason==='Other'&&<label>Explain dismissal<textarea maxLength={10000} value={state.dismissalReason||''} onChange={e=>setState({...state,dismissalReason:e.target.value})}/></label>}<p>Dismissal excludes this finding from reported loss. A real loss from maintenance or curtailment should be classified and retained.</p></div>}
     {state.resolution==='Resolved'&&<>
