@@ -1,6 +1,8 @@
 # Changelog
 
-## 2026.12.03.1 — pending publication
+## 2026.12.03.1 — published December 3, 2026
+
+Published source `018f641dc0a204ae670a3ea465ab9a85726ecf51` as `v2026.12.03.1`. Exact-head PR run `47206904788`, merged-main run `47208427668`, and tag run `47210127361` passed production build/tests and native AMD64/ARM64 hardened startup, authentication and persistence validation. Tag CI ran 1,259 tests: 1,258 passed, zero failed/cancelled, one browser-only test skipped; the qualified local Chromium suite passed all 1,259. Anonymous downloads of both released architecture images passed; independent registry bytes/source/version labels verified index `sha256:921846281d9f08e64fb0cdd78265c4d59a39c7e0cac5f2bcf98d1754751c3d5f`. All 461 source-archive files match the tagged source and both public release assets were anonymously downloaded and byte-verified. Existing baseline typecheck/lint limitations below remain disclosed. This documentation does not move the tag or replace images; installed-app deployment is a separate backed-up operation.
 
 - Resolve each site's local timezone automatically from saved precise coordinates using a pinned offline geographic resolver. ZIP-only or ambiguous locations remain unresolved and request exact coordinates; no manual timezone guess or postal-centroid inference is used.
 - Default offset-free imports and new calculations to the resolved site calendar, preserve explicit Z/offset instants, and use site-local days, months and DST boundaries. Preserve existing UTC analyses and clearly label their original calculation methodology rather than silently recomputing historical results.
