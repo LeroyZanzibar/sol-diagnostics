@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026.12.03.1 — pending publication
+
+- Resolve each site's local timezone automatically from saved precise coordinates using a pinned offline geographic resolver. ZIP-only or ambiguous locations remain unresolved and request exact coordinates; no manual timezone guess or postal-centroid inference is used.
+- Default offset-free imports and new calculations to the resolved site calendar, preserve explicit Z/offset instants, and use site-local days, months and DST boundaries. Preserve existing UTC analyses and clearly label their original calculation methodology rather than silently recomputing historical results.
+- Present Findings, summaries, timeline, monthly charts, exports, maintenance and review dates in the current site calendar. Preserve retained review instants, event identities, review history and original maintenance calendars; keep unresolved historical records readable and guard ambiguous or nonexistent local edits.
+- Add only a derived site-timezone cache schema. Updating does not automatically rerun analyses or reimport telemetry. Back up complete app data and credentials before upgrading.
+- Verification at the approved feature checkpoint: 1,259/1,259 local test executions passed, including Chromium coverage. Existing typecheck (six diagnostics) and lint (54 errors, 27 warnings) remain identical to baseline; these are disclosed pre-existing limitations, not clean gates. Publication requires exact-head production and native AMD64/ARM64 image validation.
+
 ## 2026.12.01.1 — published December 1, 2026
 
 Published source `f226c3cf98346dc3bd5f4e9a9adb44465278212b` as `v2026.12.01.1`. Merged-main run `46721881750` and tag run `46723176864` passed. Tag CI passed 1,237 tests, with one browser test skipped there and passed in the local Chromium suite. Native AMD64 and ARM64 image and persistence smoke tests and anonymous downloads passed. The verified public index is `sha256:ed806d04b9e55613995f148a25c133a11661faf617b0b012c507f244e3b07d34`. Both release assets were anonymously downloaded and byte-verified. This documentation does not move the tag or replace images. Installed-app deployment is a separate operation.
