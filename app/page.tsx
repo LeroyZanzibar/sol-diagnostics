@@ -30,6 +30,7 @@ import type {
   FormEvent,
   KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import {siteLocalIssue} from "./site-local-presentation";
 import TelemetryUploads from "./TelemetryUploads";
 import MaintenanceUploads from "./MaintenanceUploads";
 import ArrayConfiguration from "./ArrayConfiguration";
@@ -41,6 +42,7 @@ import { useMobileNavigation } from "./useMobileNavigation";
 
 type Site = { id: string; name: string; location: string; arrayModelVerified: boolean };
 type GeneralConfig = {
+  siteTimezone?: {timezone:string|null;status:string;reason:string};
   id: string;
   name: string;
   address: string;
@@ -73,6 +75,7 @@ type PerformanceIssue = {
   eventKey?:string; evidenceSignature?:string; confidenceDetail?:ConfidenceDetail;
   id: string;
   timezone?: string;
+  displayTimezone?: string;
   intervalMinutes?: number;
   intervalLosses?: IntervalLoss[];
   summaryPeriods?: PeriodLoss[];
@@ -575,14 +578,16 @@ export default function Home() {
   );
   const activeSite =
     managedSites.find((site) => site.id === activeSiteId) || managedSites[0];
+  const displayTimezone = configs[activeSiteId]?.siteTimezone?.timezone || undefined;
   const issues = useMemo(
-    () => [...(performance?.analysis?.issues || []).filter(issue=>issue.type!=="Underperformance"),...manualIssues],
-    [performance,manualState,activeSiteId],
+    () => [...(performance?.analysis?.issues || []).filter(issue=>issue.type!=="Underperformance"),...manualIssues].map(issue=>siteLocalIssue(issue,displayTimezone)),
+    [performance,manualState,activeSiteId,displayTimezone],
   );
   function openReview(id:string){const issue=issues.find(i=>i.id===id);if(issue&&isIssueVisible(issue,visibility)){if(issue.origin==='manual')setManualDialog(issue);else setReviewTarget(issue);}}
   const hasFindingsData=!!performance?.hasData||manualIssues.length>0;
   const outageOnlyAnalysis=Number(performance?.methodology?.calculationVersion)>=29;
-  const reportTimezone = performance?.timezone || performance?.timeZone || performance?.summary?.timezone || performance?.analysis?.timezone || issues[0]?.timezone || "Site local time";
+  const calculationTimezone = performance?.timezone || performance?.timeZone || performance?.summary?.timezone || performance?.analysis?.timezone || issues[0]?.timezone || "Site local time";
+  const reportTimezone = displayTimezone || calculationTimezone;
   const savedExportCoverage = performance?.summary?.exportCoverage;
   const exportCoverage = useMemo(() => savedExportCoverage && freshnessMatches
     ? exportCoverageForPeriod(savedExportCoverage, reportRange) : undefined, [savedExportCoverage, freshnessMatches, reportRange]);
@@ -1154,7 +1159,7 @@ export default function Home() {
             {issue.eventKey&&reviews[issue.eventKey]&&<small>{reviews[issue.eventKey].state.classification} · {reviews[issue.eventKey].state.resolution}</small>}
             <small>{issue.description}</small>
             {maintenance.windows.filter(w=>maintenanceMatch(issues.find(i=>i.id===issue.id)||issue,w)).map(w=><small className="maintenance-match" key={w.id}>{w.state.title} · {maintenanceMatch(issues.find(i=>i.id===issue.id)||issue,w)==="full"?"Maintenance window covers this finding":"Partial maintenance overlap"}</small>)}
-            {issue.reportClipped && <small>Reporting-period portion. Original event: {formatDateTime(issue.originalStart || issue.startDateTime, issue.timezone)} – {formatDateTime(issue.originalEnd || issue.endDateTime, issue.timezone)}.</small>}
+            {issue.reportClipped && <small>Reporting-period portion. Original event: {formatDateTime(issue.originalStart || issue.startDateTime, issue.displayTimezone || issue.timezone)} – {formatDateTime(issue.originalEnd || issue.endDateTime, issue.displayTimezone || issue.timezone)}.</small>}
             {!!issue.affectedEquipment?.length && <details className="affected-equipment"><summary>{issue.affectedEquipment.length} affected inverters</summary><small>{issue.affectedEquipment.map(item => item.name).join(", ")}</small></details>}
           </>
         );
@@ -1188,13 +1193,13 @@ export default function Home() {
       case "startDateTime":
         return (
           <time dateTime={issue.startDateTime}>
-            {formatDateTime(issue.startDateTime, issue.timezone)}
+            {formatDateTime(issue.startDateTime, issue.displayTimezone || issue.timezone)}
           </time>
         );
       case "endDateTime":
         return (
           <time dateTime={issue.endDateTime}>
-            {formatDateTime(issue.endDateTime, issue.timezone)}
+            {formatDateTime(issue.endDateTime, issue.displayTimezone || issue.timezone)}
           </time>
         );
       case "durationMinutes":
@@ -1259,9 +1264,9 @@ export default function Home() {
       case "severity":
         return issue ? [issue.severity] : ["Severity"];
       case "startDateTime":
-        return issue ? [formatDateTime(issue.startDateTime, issue.timezone)] : ["Start"];
+        return issue ? [formatDateTime(issue.startDateTime, issue.displayTimezone || issue.timezone)] : ["Start"];
       case "endDateTime":
-        return issue ? [formatDateTime(issue.endDateTime, issue.timezone)] : ["End"];
+        return issue ? [formatDateTime(issue.endDateTime, issue.displayTimezone || issue.timezone)] : ["End"];
       case "durationMinutes":
         return issue
           ? [(issue.durationMinutes / 60).toFixed(2)]
@@ -1613,6 +1618,7 @@ export default function Home() {
       </aside>
 
       <section className="workspace" inert={isMobile && mobileMenuOpen}>
+        {["issues","summaries","timeline","settings"].includes(view) && configs[activeSiteId]?.siteTimezone && <aside className="status-strip" role="status">{displayTimezone ? <>Event times displayed in {displayTimezone} (automatic from saved site location). {performance?.hasData && Number(performance?.methodology?.calculationVersion || 0)<31 && <>This retained analysis was calculated using {calculationTimezone}. Saved daily totals and detection methodology are unchanged. Report portions use retained interval losses in the site calendar (unknown where unavailable); run a new analysis for site-local detection and daily calculations.</>}</> : configs[activeSiteId].siteTimezone?.reason}</aside>}
         {userSettingsError&&view!=='issue-visibility'&&<div className={view==='issues'?'preferences-load-error':'issue-visibility-notice'} role="alert"><p>Unable to load saved user preferences: {userSettingsError}</p><button className="secondary-btn" onClick={()=>setUserSettingsRevision(value=>value+1)}>Retry loading preferences</button></div>}
         {view === "map" ? (
           <SiteMap sites={Object.values(configs)} />

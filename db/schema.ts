@@ -1,6 +1,12 @@
 import { sql } from "drizzle-orm";
 import { check, index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
+export const siteTimezones = sqliteTable('site_timezones', {
+  siteId:text('site_id').primaryKey().notNull().references(()=>siteSettings.id),
+  locationBinding:text('location_binding').notNull(),
+  resolutionJson:text('resolution_json').notNull(),
+});
+
 export const manualFindings = sqliteTable('manual_findings', {
   id:text('id').primaryKey().notNull(), siteId:text('site_id').notNull().references(()=>siteSettings.id,{onDelete:'cascade'}),
   version:integer('version').notNull(), payloadJson:text('payload_json').notNull(), createdAt:text('created_at').notNull(), updatedAt:text('updated_at').notNull(),

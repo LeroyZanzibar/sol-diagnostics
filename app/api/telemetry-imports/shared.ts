@@ -1,3 +1,5 @@
+import {readSiteTimezone,requireResolvedTimezone} from "../../../selfhost/site-timezone.mjs";
+import {getDatabaseBinding} from "../../../db/binding";
 import { getBucketBinding } from "../../../db/binding";
 import { isValidTimezone } from "../../telemetry-time";
 import { PerformanceValidationError, type CsvSignal } from "../../performance-ingest";
@@ -31,6 +33,8 @@ export function uploadIdIsValid(value: string) { return typeof value === "string
 export function chunkKey(uploadId: string, part: number) { return `upload-parts/${uploadId}/${String(part).padStart(6, "0")}`; }
 export async function validateImport(metadata: ImportMetadata, uploadedHeaders: string[]) {
   if (!metadata || typeof metadata !== "object") return "Valid CSV metadata is required.";
+  if ((metadata.timezone === undefined || metadata.timezone === "") && typeof metadata.siteId === "string" && metadata.siteId)
+    metadata.timezone=requireResolvedTimezone(readSiteTimezone(getDatabaseBinding(),metadata.siteId));
   const { fileName, fileSize, siteId, timezone, mapping, equipmentMapping } = metadata;
   if (typeof fileName !== "string" || !fileName || fileName.length > 256 || typeof siteId !== "string" || !siteId || typeof timezone !== "string" || !timezone) return "A site, timezone, and CSV file are required.";
   if (!isValidTimezone(timezone)) return "Choose a valid IANA source timezone, such as America/New_York or UTC.";

@@ -26,7 +26,7 @@ export function harness(path,initial={},bindings={}){
  }ts.forEachChild(n,visit);}visit(parsed);
  const state={...initial},refs={},effects=[],queued=new Set(),memos=[];let index=0,refIndex=0,effectIndex=0,memoIndex=0;
  const memo=(fn,deps)=>{const i=memoIndex++,old=memos[i];if(!old||!deps||deps.some((d,j)=>d!==old.deps[j]))memos[i]={deps,value:fn()};return memos[i].value;};
- const module=loadSource(path,[],{...defaults,React,Fragment:React.Fragment,...time,...periods,...dates,...review,...visibility,...fresh,...groups,...method,...recurring,...inverterReview,
+ const module=loadSource(path,[],{...defaults,React,Fragment:React.Fragment,...time,...loadSource('app/site-local-presentation.ts',[],time),...periods,...dates,...review,...visibility,...fresh,...groups,...method,...recurring,...inverterReview,
   Error,TypeError,AbortController,queueMicrotask,fetch:async()=>Response.json({}),document:{documentElement:{dataset:{}}},window:{scrollTo:noop,setTimeout:()=>0,clearTimeout:noop,setInterval:()=>0,clearInterval:noop,localStorage:{getItem:()=>null,setItem:noop}},
   useMemo:memo,useCallback:(fn,deps)=>memo(()=>fn,deps),
   useState:value=>{const name=names[index++];if(!(name in state))state[name]=typeof value==='function'?value():value;return [state[name],next=>{state[name]=typeof next==='function'?next(state[name]):next;}];},

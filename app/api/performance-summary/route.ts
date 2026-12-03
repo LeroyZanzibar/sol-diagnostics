@@ -1,3 +1,4 @@
+import {readSiteTimezone, requireResolvedTimezone, locationBinding} from "../../../selfhost/site-timezone.mjs";
 import { readCheckpoint, writeCheckpoint, analysisJsonResponse } from "./checkpoint-storage";
 import { isCompletedAnalysisRun, publishedAnalysisAvailable } from "../analysis-history/availability";
 import { arrayBranches, arrayCapacityModel } from "../../array-capacity";
@@ -186,9 +187,9 @@ type Accumulator = {
   productionSignalSeen: boolean;
 };
 
-// Keep the single-meter identity and all completed snapshots unchanged.
-const SINGLE_METER_METHOD = { parserVersion: 29, methodId: "outage-only-v2" };
-const MULTI_METER_METHOD = { parserVersion: 30, methodId: "multi-meter-outage-v1" };
+// New site-calendar methodology; completed snapshots retain their original identity.
+const SINGLE_METER_METHOD = { parserVersion: 31, methodId: "outage-only-site-local-v1" };
+const MULTI_METER_METHOD = { parserVersion: 32, methodId: "multi-meter-outage-site-local-v1" };
 const usesMultipleMeters = (assets: {type: string}[]) => assets.filter(a => a.type === "revenue_meter").length > 1;
 const calculationIdentity = (assets: {type: string}[]) => usesMultipleMeters(assets) ? MULTI_METER_METHOD : SINGLE_METER_METHOD;
 const MIN_IRRADIANCE_WM2 = 50;
@@ -990,7 +991,7 @@ async function buildSummary(
     rowsRead += 1;
     const report = () => rowsRead % progressStride === 0 ? progress?.(rowsRead, record.rowCount) : undefined;
     const rawTimestamp = row[indexes[roles.timestamp]] || "";
-    const parsed = inspectTelemetryTimestamp(rawTimestamp, timezone);
+    const parsed = inspectTelemetryTimestamp(rawTimestamp, typeof validation.sourceTimezone === "string" ? validation.sourceTimezone : timezone);
     const parsedTimestamp = parsed.timestamp;
     const timestamp = parsedTimestamp ? canonicalTimestamps.get(parsedTimestamp)||parsedTimestamp : null;
     if (!timestamp) throw new Error(`Invalid timestamp on CSV row ${rowsRead + 1}${parsed.reason === "ambiguous" || parsed.reason === "nonexistent" ? ": daylight-saving times require an explicit UTC offset" : ": check the date and source timezone"}.`);
@@ -1282,6 +1283,7 @@ function compactSummary(summary: TelemetrySummary) {
 async function arrayModelRevision(
   equipment: (typeof equipmentAssets.$inferSelect)[],
   site?: Record<string,unknown>,
+  calendar?: unknown,
 ) {
   const serialized = JSON.stringify(
     [...equipment]
@@ -1307,7 +1309,7 @@ async function arrayModelRevision(
   );
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(serialized + (site && [site.latitude,site.longitude,site.expectedShading,site.expectedSnow,site.expectedProductionNotes].some(Boolean)?JSON.stringify([site.latitude,site.longitude,site.expectedShading,site.expectedSnow,site.expectedProductionNotes]):"")),
+    new TextEncoder().encode(serialized + JSON.stringify([locationBinding(site || {}),calendar]) + (site && [site.latitude,site.longitude,site.expectedShading,site.expectedSnow,site.expectedProductionNotes].some(Boolean)?JSON.stringify([site.latitude,site.longitude,site.expectedShading,site.expectedSnow,site.expectedProductionNotes]):"")),
   );
   return [...new Uint8Array(digest)]
     .map((value) => value.toString(16).padStart(2, "0"))
@@ -1528,7 +1530,7 @@ export async function GET(request: Request): Promise<Response> {
       bucket.head(analysisObjectKey),
     ]);
     const cachedRows: (typeof performanceSummaries.$inferSelect)[] = rawCachedRows;
-    const modelRevision = inputCheckpoint?.modelRevision || await arrayModelRevision(equipment,site);
+    const modelRevision = inputCheckpoint?.modelRevision || await arrayModelRevision(equipment,site,safeJson<Record<string,unknown>>(record.validation,{}).siteTimezone);
     const identity = calculationIdentity(equipment);
     const supportedParser = (version: unknown) => Number(version) === identity.parserVersion;
     const cached = cachedRows.find(item => item.importId === record.id);
@@ -1804,7 +1806,7 @@ export async function GET(request: Request): Promise<Response> {
           const latestInput = payload.provenance ? null : await currentAnalysisInput(siteId);
           const publication = await publishJob(database, job, token, JSON.stringify({ parserVersion: identity.parserVersion,
             modelRevision, objectKey: resultKey, analysisRunId: job.attempt_id }), resultKey, issues.length,
-            payload.provenance ? () => analysisRevisionIsCurrent(payload!.provenance!) : () => legacyAnalysisInputIsCurrent(siteId,record.id,latestInput?.id));
+            payload.provenance ? () => analysisRevisionIsCurrent(payload!.provenance!) : () => legacyAnalysisInputIsCurrent(siteId,record.id,latestInput?.id,JSON.stringify(safeJson<Record<string,unknown>>(record.validation,{}).siteTimezone),JSON.stringify(safeJson<Record<string,unknown>>(latestInput?.validation || "{}",{}).siteTimezone)));
           sourceEtag = saved?.etag || "";
           cacheStatus = "generated";
           // Intermediate checkpoints are disposable once the complete result is published.
@@ -1936,10 +1938,11 @@ export async function POST(request: Request) {
       const db=getDb();
       const [site]=await db.select().from(siteSettings).where(eq(siteSettings.id,siteId)).limit(1);
       if (!site) return Response.json({error:"This site is not available."},{status:404});
+      requireResolvedTimezone(readSiteTimezone(getDatabaseBinding(),siteId));
       const record=await currentAnalysisInput(siteId,2026);
       if (!record) return Response.json({error:"Upload performance data first."},{status:400});
       const equipment=await db.select().from(equipmentAssets).where(eq(equipmentAssets.siteId,siteId));
-      const revision=await arrayModelRevision(equipment,site);
+      const revision=await arrayModelRevision(equipment,site,safeJson<Record<string,unknown>>(record.validation,{}).siteTimezone);
       const bucket=getBucketBinding();
       const identity=calculationIdentity(equipment);
       const job=await restartJob(getDatabaseBinding(),await analysisJobKey(record.id,identity.parserVersion,revision),siteId,record.id,
@@ -1962,6 +1965,7 @@ export async function POST(request: Request) {
     return analysisJobResponse(job);
   } catch (error) {
     if(error instanceof IncompatibleAnalysisCheckpoint)return incompatibleCheckpointResponse();
+    if ((error as {code?:string}).code === "site-timezone-unresolved") return Response.json({error:(error as Error).message},{status:422});
     console.error("Analysis control failed", error);
     return Response.json({ error: "Unable to update the analysis. Please try again." }, { status: 500 });
   }

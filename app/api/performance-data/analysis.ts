@@ -1,3 +1,5 @@
+import {readSiteTimezone} from "../../../selfhost/site-timezone.mjs";
+import {getDatabaseBinding} from "../../../db/binding";
 import { createHash } from "node:crypto";
 import { getPerformanceStoreManager, optionalPerformanceStoreManager, type PerformanceAnalysisProvenance, type PerformanceInputScope, type PerformanceReading, type SitePerformanceStore } from "../../../db/performance-store";
 import type { telemetryImports } from "../../../db/schema";
@@ -14,7 +16,7 @@ const snowIds = (equipment: Asset[]) => equipment.filter(a => a.type === "weathe
 // Storage may canonicalize object key order; compare contract values, not JSON
 // property insertion order, when verifying a retained checkpoint.
 const provenanceIdentity = (p: PerformanceAnalysisProvenance) => JSON.stringify([p.version,p.siteId,p.revision,p.revisionId,p.dependencyScope,
-  p.scopes.map(scope=>[scope.start,scope.end,scope.equipmentIds,scope.measurements,scope.branchExport?.version,scope.branchExport?.meters]),p.hashes]);
+  p.scopes.map(scope=>[scope.start,scope.end,scope.equipmentIds,scope.measurements,scope.branchExport?.version,scope.branchExport?.meters]),p.hashes,p.siteTimezone?.version,p.siteTimezone?.binding,p.siteTimezone?.timezone]);
 
 /** A revision ID, not an upload ID, is the cache/job identity after migration. */
 export function performanceAnalysisInput(siteId: string, revision?: number): InputRecord | undefined {
@@ -206,7 +208,8 @@ export function captureAnalysisProvenance(runId: string, record: InputRecord, eq
     snow.end = localDayEdge(Date.parse(end) + dataset.intervalMinutes * 60000 - 1, record.timezone, "end");
   }
   const provenance: PerformanceAnalysisProvenance = { version: 1, siteId: record.siteId, revision, revisionId: record.id,
-    scopes, hashes: scopes.map(scope => scopeFingerprint(store, revision, scope)), dependencyScope: "analysis-range" };
+    scopes, hashes: scopes.map(scope => scopeFingerprint(store, revision, scope)), dependencyScope: "analysis-range",
+    ...(JSON.parse(record.validation || "{}").siteTimezone ? {siteTimezone:JSON.parse(record.validation).siteTimezone} : {}) };
   store.recordAnalysis(runId, provenance);
   const saved = store.analysis(runId);
   if (!saved || provenanceIdentity(saved) !== provenanceIdentity(provenance)) throw new Error("Analysis input provenance was not retained.");
@@ -244,6 +247,11 @@ export function assessAnalysisFreshness(siteId: string, runId: string, provenanc
         provenance.scopes.some(scope => !scope.start || !scope.end || scope.start > scope.end || !scope.equipmentIds?.length || !scope.measurements?.length) || provenance.hashes.some(hash => typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash))) {
       result.reasons = ["This saved analysis has no usable immutable input provenance."]; return result;
     }
+    const siteTimezone=readSiteTimezone(getDatabaseBinding(),siteId);
+    if (siteTimezone.status !== "resolved") { result.reasons=[siteTimezone.reason]; return result; }
+    if (!provenance.siteTimezone || provenance.siteTimezone.version!==siteTimezone.version || provenance.siteTimezone.binding!==siteTimezone.binding || provenance.siteTimezone.timezone!==siteTimezone.timezone) {
+      result.status="older"; result.reasons=["Saved analysis uses an earlier site-calendar methodology or location. Its original results and reviews are retained; a new analysis is required for current local-calendar calculations."]; return result;
+    }
     const changed = provenance.scopes.some((scope, index) => {
       const key = JSON.stringify([siteId, current.revision, scope]);
       let hash = hashes.get(key);
@@ -261,10 +269,11 @@ export function assessAnalysisFreshness(siteId: string, runId: string, provenanc
 export function analysisRevisionIsCurrent(provenance: PerformanceAnalysisProvenance): boolean {
   try {
     const current = getPerformanceStoreManager().site(provenance.siteId).describe();
-    return current.revision === provenance.revision && current.revisionId === provenance.revisionId;
+    const zone=readSiteTimezone(getDatabaseBinding(),provenance.siteId);
+    return current.revision === provenance.revision && current.revisionId === provenance.revisionId && !!provenance.siteTimezone && zone.status === "resolved" && provenance.siteTimezone.binding === zone.binding && provenance.siteTimezone.timezone === zone.timezone;
   } catch { return false; }
 }
-export function legacyAnalysisInputIsCurrent(siteId: string, importId: string, latestImportId?: string): boolean {
-  try { return importId === latestImportId && !optionalPerformanceStoreManager()?.site(siteId).describe().revision; }
+export function legacyAnalysisInputIsCurrent(siteId: string, importId: string, latestImportId?: string, calendar?: string, latestCalendar?: string): boolean {
+  try { return !!calendar && calendar === latestCalendar && importId === latestImportId && !optionalPerformanceStoreManager()?.site(siteId).describe().revision; }
   catch { return false; }
 }

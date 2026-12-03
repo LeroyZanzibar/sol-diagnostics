@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",
+    "geo-tz": "8.1.11",
     "maplibre-gl": "^5.24.0",
     "next": "16.2.6",
     "react": "19.2.6",

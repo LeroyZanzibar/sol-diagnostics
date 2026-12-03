@@ -9,6 +9,7 @@ import * as XLSX from "xlsx";
 type Severity = "critical" | "high" | "medium";
 type IssueCategory = "Performance" | "Data quality" | "Communications";
 export type SummaryIssue = {
+  displayTimezone?: string;
   id: string;
   timezone?: string;
   intervalMinutes?: number;
@@ -179,14 +180,14 @@ export default function IssueSummaries({
             issue.category,
             issue.severity,
             `↳ ${issue.name}`,
-            formatDateTime(issue.startDateTime, issue.timezone),
-            formatDateTime(issue.endDateTime, issue.timezone),
+            formatDateTime(issue.startDateTime, issue.displayTimezone || issue.timezone),
+            formatDateTime(issue.endDateTime, issue.displayTimezone || issue.timezone),
             issue.durationMinutes,
             "",
             issue.estimatedLossKwh ?? "Unknown",
             issue.summaryIssueNumber || issue.id,
             `${issue.portion} of ${issue.portionCount}`,
-            formatDateTime(issue.originalStart, issue.timezone), formatDateTime(issue.originalEnd, issue.timezone), issue.id, issue.suspectedCause || "", issue.causeExplanation || "", (issue.affectedEquipment || []).map(item => item.name).join(", "),
+            formatDateTime(issue.originalStart, issue.displayTimezone || issue.timezone), formatDateTime(issue.originalEnd, issue.displayTimezone || issue.timezone), issue.id, issue.suspectedCause || "", issue.causeExplanation || "", (issue.affectedEquipment || []).map(item => item.name).join(", "),
           ]);
           outlineRows.push({ level: 1 });
         });
@@ -339,13 +340,13 @@ export default function IssueSummaries({
                                         {issue.summaryIssueNumber || "Linked"}
                                       </button>
                                       <span role="tooltip" className="issue-link-tooltip" id={`portion-${group.periodOrder}-${issue.id}`}>
-                                        {formatDateTime(issue.originalStart, issue.timezone)} – {formatDateTime(issue.originalEnd, issue.timezone)}<br />Portion {issue.portion} of {issue.portionCount}
+                                        {formatDateTime(issue.originalStart, issue.displayTimezone || issue.timezone)} – {formatDateTime(issue.originalEnd, issue.displayTimezone || issue.timezone)}<br />Portion {issue.portion} of {issue.portionCount}
                                       </span>
                                     </span>}</td>
                                     <td>{issue.name}{!!issue.affectedEquipment?.length && <details><summary>{issue.affectedEquipment.length} affected inverters</summary><small>{issue.affectedEquipment.map(item => item.name).join(", ")}</small></details>}</td>
                                     <td>{issue.suspectedCause ? <details className="cause-evidence"><summary>{issue.suspectedCause}</summary><small>{issue.causeExplanation}</small></details> : ""}</td>
-                                    <td>{formatDateTime(issue.startDateTime, issue.timezone)}</td>
-                                    <td>{formatDateTime(issue.endDateTime, issue.timezone)}</td>
+                                    <td>{formatDateTime(issue.startDateTime, issue.displayTimezone || issue.timezone)}</td>
+                                    <td>{formatDateTime(issue.endDateTime, issue.displayTimezone || issue.timezone)}</td>
                                     <td>{formatKwh(issue.estimatedLossKwh)}</td>
                                   </tr>
                                 ))}

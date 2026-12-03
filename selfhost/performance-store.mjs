@@ -667,7 +667,10 @@ class SitePerformanceStore {
         ...(projection ? {branchExport: {version: 1, meters: projection.meters.map(([id, physicalId]) => [id, physicalId])}} : {})};
     });
     check(Array.from(provenance.hashes).every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)), 'INVALID_PROVENANCE', 'Analysis input hashes must be SHA-256 hex strings.');
-    const json = canonicalJSON({version: 1, siteId: provenance.siteId, revision: provenance.revision, revisionId: provenance.revisionId, scopes, hashes: [...provenance.hashes], dependencyScope: 'analysis-range'});
+    const zone=provenance.siteTimezone;
+    const validTimezone = value => { try { new Intl.DateTimeFormat('en',{timeZone:value}); return true; } catch { return false; } };
+    if(zone) check(zone.status==='resolved' && typeof zone.timezone==='string' && validTimezone(zone.timezone) && typeof zone.version==='string' && zone.version.length<100 && /^[a-f0-9]{64}$/.test(zone.binding) && ['saved-coordinates','postal-code'].includes(zone.source) && zone.reason==='', 'INVALID_PROVENANCE', 'Invalid site timezone provenance.');
+    const json = canonicalJSON({version: 1, siteId: provenance.siteId, revision: provenance.revision, revisionId: provenance.revisionId, scopes, hashes: [...provenance.hashes], dependencyScope: 'analysis-range', ...(zone?{siteTimezone:zone}:{})});
     check(Buffer.byteLength(json) <= 1024 * 1024, 'INVALID_PROVENANCE', 'Analysis provenance is too large.');
     transaction(this.#db, () => {
       const existing = this.#stmt('SELECT provenance_json FROM analyses WHERE run_id=?').get(runId);

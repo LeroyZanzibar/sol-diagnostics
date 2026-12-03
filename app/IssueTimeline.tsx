@@ -16,6 +16,7 @@ export type TimelineIssue = {
   id: string;
   recurringId?:string;intervalMinutes?:number;intervalLosses?:IntervalLoss[];
   timezone?: string;
+  displayTimezone?: string;
   name: string;
   category: IssueCategory;
   severity: Severity;
@@ -342,14 +343,14 @@ export default function IssueTimeline({
                     </div>
                     {expanded &&
                       row.issues.map((issue, issueIndex) => {
-                        const detail = `${issue.name} · ${formatDateTime(issue.startDateTime, issue.timezone)} to ${formatDateTime(issue.endDateTime, issue.timezone)} · ${issue.estimatedLossKwh === null ? "Unknown loss" : `${issue.estimatedLossKwh.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh`}`;
+                        const detail = `${issue.name} · ${formatDateTime(issue.startDateTime, issue.displayTimezone || issue.timezone)} to ${formatDateTime(issue.endDateTime, issue.displayTimezone || issue.timezone)} · ${issue.estimatedLossKwh === null ? "Unknown loss" : `${issue.estimatedLossKwh.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh`}`;
                         return (
                           <Fragment key={issue.id}>
                             <div className="timeline-issue-label timeline-child-label">
                               <strong>Occurrence {issueIndex + 1}</strong>
                               <small>
-                                {formatDateTime(issue.startDateTime, issue.timezone)} –{" "}
-                                {formatDateTime(issue.endDateTime, issue.timezone)}
+                                {formatDateTime(issue.startDateTime, issue.displayTimezone || issue.timezone)} –{" "}
+                                {formatDateTime(issue.endDateTime, issue.displayTimezone || issue.timezone)}
                               </small>
                             </div>
                             <div className="timeline-track timeline-child-track">

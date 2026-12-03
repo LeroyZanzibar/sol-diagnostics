@@ -30,7 +30,11 @@ export function finding(id = 'finding', patch = {}) {
 
 export function seedInput(db, {id = 'input', siteId = 'site', createdAt = '2026-06-01T00:00:00.000Z', timezone = 'UTC',
   start = '2026-06-01T00:00:00.000Z', end = '2026-07-31T23:00:00.000Z', status = 'imported', intervalMinutes = 60} = {}) {
-  db.sqlite.prepare('INSERT OR IGNORE INTO site_settings(id,name) VALUES (?,?)').run(siteId, `Synthetic ${siteId}`);
+  // Explicit synthetic site geography, independent of subsequent uploads.
+  const coordinates = {'UTC':['5.6','-0.18'],'America/New_York':['40.7','-74'],'America/Los_Angeles':['44.94','-123.03'],'Europe/Berlin':['52.52','13.4'],'Asia/Tokyo':['35.68','139.69']}[timezone];
+  if(!coordinates)throw Error('Add explicit synthetic coordinates for '+timezone);
+  db.sqlite.prepare('INSERT OR IGNORE INTO site_settings(id,name,latitude,longitude) VALUES (?,?,?,?)').run(siteId, `Synthetic ${siteId}`,...coordinates);
+  db.sqlite.prepare("UPDATE site_settings SET latitude=?,longitude=? WHERE id=? AND latitude='' AND longitude=''").run(...coordinates,siteId);
   db.sqlite.prepare(`INSERT OR IGNORE INTO telemetry_imports(id,site_id,file_name,object_key,file_size,row_count,valid_rows,status,timezone,timestamp_start,timestamp_end,mapping,detected_types,validation,created_at)
     VALUES (?,?,?,'synthetic-unused-input',0,2,2,?,?,?,?, '{}','{}',?,?)`).run(id, siteId, 'synthetic.csv', status, timezone, start, end, JSON.stringify({intervalMinutes, timestampConvention: 'start'}), createdAt);
 }

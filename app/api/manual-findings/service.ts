@@ -1,3 +1,4 @@
+import {readSiteTimezone,siteTimezoneFromReader,requireResolvedTimezone} from '../../../selfhost/site-timezone.mjs';
 import {getDatabaseBinding,type SynchronousDatabaseReader} from '../../../db/binding';
 import {optionalPerformanceStoreManager} from '../../../db/performance-store';
 import {FindingStore} from '../../../db/finding-store.mjs';
@@ -7,9 +8,7 @@ import {monthlyLosses} from '../../issue-periods';
 
 export function findingStore(){return new FindingStore(getDatabaseBinding());}
 export function manualTimezone(siteId:string){
- const performance=optionalPerformanceStoreManager();
- if(performance?.hasData(siteId))return performance.site(siteId).describe().timezone;
- return getDatabaseBinding().withSynchronousRead!((read:SynchronousDatabaseReader)=>read.first<{timezone:string}>('SELECT timezone FROM telemetry_imports WHERE site_id=? ORDER BY created_at DESC LIMIT 1',siteId)?.timezone||'UTC');
+ return requireResolvedTimezone(readSiteTimezone(getDatabaseBinding(),siteId));
 }
 /** Current manual inputs are composed independently of immutable saved analyses.
  * No awaits: selected configuration and current inputs share a SQLite snapshot;
@@ -21,10 +20,10 @@ export function readManualFindings(siteId:string,reader?:SynchronousDatabaseRead
   const config=tx.first<{configuration_json:string}>('SELECT configuration_json FROM monthly_configuration WHERE site_id=?',siteId);
   const selection=config?JSON.parse(config.configuration_json).irradianceChannelId:null;
   const performance=optionalPerformanceStoreManager();let resource:any[]=[],source:any={revision:0,channelIds:[],semantics:'uploaded-interval-Wh/m²',version:1};
-  let reportingTimezone=tx.first<{timezone:string}>('SELECT timezone FROM telemetry_imports WHERE site_id=? ORDER BY created_at DESC LIMIT 1',siteId)?.timezone;
+  const reportingTimezone=siteTimezoneFromReader(tx,siteId).timezone;
   if(performance?.hasData(siteId)){
    const store=performance.site(siteId),dataset=store.describe(),scope={start:dataset.timestampStart!,end:dataset.timestampEnd!,measurements:[...IRRADIANCE]};
-   reportingTimezone=dataset.timezone;
+   // Calendar allocation follows saved site location, not source interpretation.
    const channels=new Map();for(const row of store.rows(dataset.revision,scope))channels.set(row.channel.id,row.channel);
    const {selected,selectedChannelId}=reportingIrradianceSelection(channels.values(),selection);
    resource=reportingResource(store.reportingRows(dataset.revision,scope),selected,dataset.intervalMinutes);

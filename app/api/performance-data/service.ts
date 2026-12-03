@@ -1,3 +1,4 @@
+import {readSiteTimezone, requireResolvedTimezone} from "../../../selfhost/site-timezone.mjs";
 import { getDatabaseBinding, getBucketBinding, type SynchronousDatabaseReader } from "../../../db/binding";
 import { getPerformanceStoreManager, type PerformancePreview, type SitePerformanceStore } from "../../../db/performance-store";
 import { depotCleanupInProgress } from "../../../db/depot-performance-cleanup";
@@ -106,7 +107,7 @@ async function verifyPreviewContext(context: PerformanceContext, preview: Perfor
 export async function previewPerformanceJson(payload: Record<string, unknown>) {
   const siteId = requiredText(payload.siteId, "site ID"), context = await loadPerformanceContext(siteId);
   await assertPerformanceWritable(context);
-  const timezone = requiredText(payload.timezone, "source timezone");
+  const timezone = payload.timezone === undefined || payload.timezone === "" ? requireResolvedTimezone(readSiteTimezone(getDatabaseBinding(),siteId)) : requiredText(payload.timezone, "source timezone");
   const prepared = prepareJsonImport({ equipment: context.equipment, timezone, timestampConvention: payload.timestampConvention as TimestampConvention,
     intervalMinutes: payload.intervalMinutes as number | undefined, ...existingCadence(context), readings: payload.readings as IncomingReading[] });
   const fileName = payload.fileName === undefined ? "API readings" : requiredText(payload.fileName, "file name");
@@ -147,17 +148,18 @@ export type CsvPreviewInput = { siteId: string; fileName: string; timezone: stri
   equipmentMapping: { signals?: CsvSignal[] }; validation?: Record<string, unknown>; intervalMinutes?: number; timestampConvention?: TimestampConvention };
 export async function previewPerformanceCsv(context: PerformanceContext, input: CsvPreviewInput, objectKey: string, source: "csv" | "migration" = "csv", sourceImportId?: string) {
   await assertPerformanceWritable(context, source === "migration");
+  const timezone = input.timezone || requireResolvedTimezone(readSiteTimezone(getDatabaseBinding(),context.siteId));
   const convention = input.timestampConvention ?? input.validation?.timestampConvention ?? "start";
   const open = async () => {
     const object = await getBucketBinding().get(objectKey);
     if (!object) throw new PerformanceValidationError("The retained CSV source is unavailable.");
     return object.body;
   };
-  const prepared = await prepareCsvImport(open, { equipment: context.equipment, timezone: input.timezone, timestampConvention: convention as TimestampConvention,
+  const prepared = await prepareCsvImport(open, { equipment: context.equipment, timezone, timestampConvention: convention as TimestampConvention,
     mapping: input.mapping, signals: input.equipmentMapping.signals || [], intervalMinutes: input.intervalMinutes, ...existingCadence(context), retainedMigration: source === "migration" });
   const fresh = await loadPerformanceContext(context.siteId);
   if (fresh.modelRevision !== context.modelRevision || fresh.dataset.revision !== context.dataset.revision) throw new PerformanceConflictError("The model or saved data changed while parsing. Create a fresh preview.", "stale-preview");
-  const preview = await context.store.stage({ source, fileName: input.fileName, timezone: input.timezone, intervalMinutes: prepared.intervalMinutes,
+  const preview = await context.store.stage({ source, fileName: input.fileName, timezone, intervalMinutes: prepared.intervalMinutes,
     modelRevision: context.modelRevision, sourceTimestampConvention: convention as TimestampConvention, originalObjectKey: objectKey,
     ...(sourceImportId ? { sourceImportId } : {}) }, prepared.readings, stageOptions(context, source === "csv"));
   return verifyPreviewContext(context, preview);

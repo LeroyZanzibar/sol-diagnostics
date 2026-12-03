@@ -1,3 +1,4 @@
+import {siteTimezoneFromReader} from '../../../selfhost/site-timezone.mjs';
 import {readManualFindings} from '../manual-findings/service';
 import {getBucketBinding, getDatabaseBinding, type SynchronousDatabaseReader, type SynchronousDatabaseWriter} from '../../../db/binding';
 import {optionalPerformanceStoreManager} from '../../../db/performance-store';
@@ -42,7 +43,8 @@ function selection(read:SynchronousDatabaseReader, siteId:string) {
       read.all<Run>('SELECT id,site_id,import_id,analysis_object_key,status,parser_version,model_revision FROM analysis_runs WHERE analysis_object_key = ? ORDER BY id LIMIT 2', pointer.objectKey) : [];
   const run = owners.length === 1 ? owners[0] : null;
   const input = row ? read.first<Input>('SELECT id,timezone,timestamp_start,timestamp_end,validation FROM telemetry_imports WHERE id = ? AND site_id = ?', row.import_id, siteId) : null;
-  return {row, pointer, run, input, signature:JSON.stringify([inputId, row, owners, input, cleanup])};
+  const siteTimezone=siteTimezoneFromReader(read,siteId);
+  return {row, pointer, run, input, siteTimezone, signature:JSON.stringify([inputId, row, owners, input, cleanup,siteTimezone])};
 }
 
 function reviewVersions(read:SynchronousDatabaseReader, siteId:string, keys:string[]) {
@@ -140,7 +142,7 @@ async function issueMonths(issue:Payload, source:ReturnType<typeof selection>, t
 }
 
 async function aggregate(payload:Payload, source:ReturnType<typeof selection>, reviews:Awaited<ReturnType<typeof effectiveReviews>>, unconfirmed = false):Promise<MonthlyConfirmedLoss> {
-  const timezone = payload.timeZone || payload.summary?.timezone || payload.methodology?.timezone || source.input?.timezone;
+  const timezone = source.siteTimezone.timezone;
   try {if (typeof timezone !== 'string' || !timezone) throw Error(); new Intl.DateTimeFormat('en', {timeZone:timezone}).format(0);}
   catch {throw new SourceUnavailable('The saved analysis reporting timezone is unavailable.');}
   const minutes = payload.analysis.analysisIntervalMinutes || payload.summary?.intervalMinutes || payload.methodology?.intervalMinutes || payload.validation?.intervalMinutes;

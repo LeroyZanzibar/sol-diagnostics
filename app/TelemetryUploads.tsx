@@ -36,6 +36,7 @@ function formatBytes(bytes: number) {
 function formatDate(value: string | null, timezone?: string) {
   if (!value) return "—";
   if(!Number.isFinite(Date.parse(value)))return 'Unknown';
+  if(!timezone||!isValidTimezone(timezone))return value;
   return new Intl.DateTimeFormat("en", { month:"short", day:"numeric", year:"numeric", ...(timezone&&isValidTimezone(timezone) ? { timeZone: timezone } : {}) }).format(new Date(value));
 }
 
@@ -136,7 +137,7 @@ export default function TelemetryUploads({ sites, initialSiteId, onBack, notify,
       if(!saved||saved.siteId!==siteId)throw new Error('Unable to load this site’s cumulative dataset.');
       setDataset(withAnalysisCadence(saved,data.analysisIntervalMinutes));
       setImports((data.imports||[]) as PerformanceImportAudit[]);setCurrentFile((data.legacyImport||null) as ImportRecord|null);setRequiresMigration(Boolean(data.requiresMigration));
-      const sourceTimezone=saved.timezone||(data.legacyImport as ImportRecord|undefined)?.timezone;
+      const sourceTimezone=(data.siteTimezone as {timezone?:string})?.timezone;
       if(sourceTimezone&&isValidTimezone(sourceTimezone))setTimezone(current=>current||sourceTimezone);
     }).catch(reason=>{if(!controller.signal.aborted&&currentSiteRef.current===siteId)setDatasetError(reason instanceof Error?reason.message:'Unable to load performance data.');}).finally(()=>{if(!controller.signal.aborted&&currentSiteRef.current===siteId)setDatasetLoading(false);});
     return () => controller.abort();
@@ -363,7 +364,7 @@ export default function TelemetryUploads({ sites, initialSiteId, onBack, notify,
       <article className="panel import-panel">
         <fieldset disabled={busy} style={{ display: "contents" }}>
         {step === 1 && <><div className="import-heading"><div><p className="eyebrow">STEP 1 OF 4</p><h2>Select a CSV</h2><p>Destination: {selectedSite?.name}. Telemetry types are detected from your headers and data after upload.</p></div><span className="auto-chip">Auto-detect types</span></div>
-          <div className="upload-fields"><label className="field"><span>Source timezone <em>*</em></span><input aria-label="Source timezone" list="source-timezones" placeholder="Select an IANA timezone" value={timezone} onChange={event=>{clearPreview();setTimezone(event.target.value);setValidation(null)}} /><datalist id="source-timezones">{timezoneOptions.map(zone=><option key={zone} value={zone} />)}</datalist></label><label className="field"><span>Timestamps represent <em>*</em></span><select value={timestampConvention} onChange={event=>{clearPreview();setTimestampConvention(event.target.value as TimestampConvention);setValidation(null)}}><option value="start">Interval start</option><option value="end">Interval end</option></select></label></div><p>Use the source timezone for timestamps without an offset. Timestamps with an explicit UTC offset retain their exact instant. Interval end readings are assigned to the preceding interval.</p>
+          <div className="upload-fields"><label className="field"><span>Source timezone (advanced override) <em>*</em></span><small>Defaults to the saved site location. Only offset-free timestamps use this setting; Z and explicit offsets preserve their instant. It does not change site reporting time.</small><input aria-label="Source timezone" list="source-timezones" placeholder="Site location unresolved — save coordinates" value={timezone} onChange={event=>{clearPreview();setTimezone(event.target.value);setValidation(null)}} /><datalist id="source-timezones">{timezoneOptions.map(zone=><option key={zone} value={zone} />)}</datalist></label><label className="field"><span>Timestamps represent <em>*</em></span><select value={timestampConvention} onChange={event=>{clearPreview();setTimestampConvention(event.target.value as TimestampConvention);setValidation(null)}}><option value="start">Interval start</option><option value="end">Interval end</option></select></label></div><p>Use the source timezone for timestamps without an offset. Timestamps with an explicit UTC offset retain their exact instant. Interval end readings are assigned to the preceding interval.</p>
           <div className={`equipment-ready ${equipment.length?"ready":"missing"}`}><span>{equipment.length?"✓":"!"}</span><div><strong>{equipment.length?`${equipment.length} configured equipment nodes available for matching`:"No saved equipment model for this site"}</strong><p>{equipment.length?"IDs, aliases, and expected channels will guide the next step.":"You can continue, but equipment assignments will require manual review."}</p></div></div>
           <div className={`drop-zone ${dragging?"dragging":""} ${file?"has-file":""}`} onDragOver={event=>{event.preventDefault();setDragging(true)}} onDragLeave={()=>setDragging(false)} onDrop={handleDrop} onClick={event=>{if(!(event.target as HTMLElement).closest('button'))inputRef.current?.click()}}>
 
