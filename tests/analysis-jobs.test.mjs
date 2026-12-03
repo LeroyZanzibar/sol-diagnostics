@@ -1,3 +1,5 @@
+import {calendarInput,syntheticLocation} from './site-calendar-fixture.mjs';
+import {performanceAnalysisModule} from './performance-analysis-fixture.mjs';
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -11,7 +13,7 @@ import * as sqliteCore from "drizzle-orm/sqlite-core";
 import { LocalDatabase, LocalBucket } from "../selfhost/storage.mjs";
 import { PerformanceStoreManager } from "../selfhost/performance-store.mjs";
 import { loadSource , modelCapacityBindings} from "./source-module.mjs";
-import { versionedStore, performanceBindings } from './performance-analysis-fixture.mjs';
+import { versionedStore } from './performance-analysis-fixture.mjs';
 
 const checkpointStorage = loadSource("app/api/performance-summary/checkpoint-storage.ts");
 const storedData = async object => JSON.parse(JSON.stringify(await checkpointStorage.readCheckpoint({...object,body:new Response(object.text).body,json:async()=>JSON.parse(object.text)})));
@@ -125,7 +127,10 @@ test('revision publication guard runs synchronously at transaction entry and ret
 // Integration: use the real CSV parser, detector, persistence, leases and result
 // publication across multiple HTTP requests, with SQLite/R2 test adapters.
 export async function analysisApi(csvText, equipment, record, manifest = null, store = null, adapters = {}) {
-  const db = adapters.db || database(); const objects = new Map([[record.objectKey, { text: csvText }]]);
+  const db = adapters.db || database();
+  if(!adapters.db)db.sqlite.prepare('INSERT OR IGNORE INTO site_settings (id,name,latitude,longitude,country) VALUES (?,?,?,?,?)').run(record.siteId,'Synthetic analysis',syntheticLocation.latitude,syntheticLocation.longitude,syntheticLocation.country);
+  record=calendarInput(record);
+  const objects = new Map([[record.objectKey, { text: csvText }]]);
   const io = { gets: [], puts: [], deletes: [] };
   const bucket = adapters.bucket || {
     async head(key) { const o = objects.get(key); return o ? { ...o, etag: key } : null; },
@@ -141,7 +146,7 @@ export async function analysisApi(csvText, equipment, record, manifest = null, s
   } }; } };
   const persistence = loadSource("app/api/performance-summary/persistence.ts", [], errors);
   const history = loadSource("app/data-history.ts", [], {...time,...loadSource("app/csv-stream.ts")});
-  const performanceData = loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store));
+  const performanceData = performanceAnalysisModule(store);
   const api = loadSource("app/api/performance-summary/route.ts", ["buildSummary", "buildAnalysis", "alignWithArrayModel"], {...modelCapacityBindings(),...({
     ...performanceData, ...loadSource("app/api/performance-summary/checkpoint-storage.ts"), ...history, readManifest:async()=>manifest, ...errors, ...jobs, ...persistence, ...loadSource("app/issue-review.ts"), ...loadSource("app/api/performance-summary/analysis-storage.ts"), currentAnalysisInput:async()=>store ? performanceData.performanceAnalysisInput(record.siteId) : record, getDatabaseBinding: () => db, getBucketBinding: () => bucket, getDb: () => orm,
     ...causes, monthlyLosses: loadSource("app/issue-periods.ts", [], time).monthlyLosses,
@@ -174,7 +179,7 @@ async function canonicalFixture(t) {
     const close=()=>{manager.close();db.close();};
     open();
     t.after(()=>{close();rmSync(root,{recursive:true,force:true});});
-    await orm.insert(schema.siteSettings).values({id:'site',name:'Synthetic publication test'});
+    await orm.insert(schema.siteSettings).values({id:'site',name:'Synthetic publication test',...syntheticLocation});
     await orm.insert(schema.equipmentAssets).values(equipment.map(asset=>({...asset,siteId:'site'})));
     commit=async readings=>{
       const preview=await store.stage({source:'csv',fileName:'synthetic.csv',timezone:'UTC',intervalMinutes:60,modelRevision:'fixture'},readings);
@@ -184,11 +189,11 @@ async function canonicalFixture(t) {
     reopen=async()=>{
       close();open();
       const assets=await orm.select().from(schema.equipmentAssets).where(eq(schema.equipmentAssets.siteId,'site'));
-      const data=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store)),record=data.performanceAnalysisInput('site');
+      const data=performanceAnalysisModule(store),record=data.performanceAnalysisInput('site');
       return {...await analysisApi('',assets,record,null,store,adapters),store,data,record,equipment:assets,rows,commit,reopen};
     };
   }
-  const data=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store)),record=data.performanceAnalysisInput('site');
+  const data=performanceAnalysisModule(store),record=data.performanceAnalysisInput('site');
   return {...await analysisApi('',equipment,record,null,store,adapters),store,data,record,equipment,rows,commit,reopen};
 }
 async function finish(f) {
@@ -240,7 +245,7 @@ test('committed branch export follows the physical meter, not a reused array nod
   function close(){manager.close();db.close();}
   function reopen(){close();open();}
   open();t.after(()=>{close();rmSync(root,{recursive:true,force:true});});
-  await orm.insert(schema.siteSettings).values({id:'site',name:'Two physical meters'});
+  await orm.insert(schema.siteSettings).values({id:'site',name:'Two physical meters',...syntheticLocation});
   const {branchMeterSources}=loadSource('app/api/performance-data/analysis.ts');
   const dependencies={...time,...csv,...ingest,...cleanup,branchMeterSources,getPerformanceStoreManager:()=>manager,
     getDatabaseBinding:()=>db,getBucketBinding:()=>bucket,getDb:()=>orm};
@@ -271,7 +276,7 @@ test('committed branch export follows the physical meter, not a reused array nod
   };
   async function run(){
     const equipment=await orm.select().from(schema.equipmentAssets).where(eq(schema.equipmentAssets.siteId,'site'));
-    const data=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store));
+    const data=performanceAnalysisModule(store);
     const f={...(await analysisApi('',equipment,data.performanceAnalysisInput('site'),null,store,{db,bucket,bindings:{...schema,...multi,...csv,eq,desc,getDb:()=>orm}})),data};
     const result=await finish(f);
     assert.equal(result.hasData,true,JSON.stringify(result));
@@ -300,7 +305,7 @@ test('committed branch export follows the physical meter, not a reused array nod
   assert.equal(await download(),raw,'model edits do not alter the canonical download');
   assert.equal(store.describe().revision,1);
   assert.deepEqual(store.analysis(before.runId),beforeProvenance);
-  const oldData=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store));
+  const oldData=performanceAnalysisModule(store);
   const {saved}=publicationClients({data:oldData,db,bucket});
   const history=loadSource('app/api/analysis-history/route.ts',[],{...capacity,...oldData,...saved,...checkpointStorage});
   const historical=await send(history.GET,`analysis-history?siteId=site&runId=${before.runId}`,'GET');
@@ -690,7 +695,7 @@ test('staged transformer analysis retains branch settings without capping site e
   const f=await analysisApi(csv,equipment,record);let result;
   for(let i=0;i<12;i++){const r=await f.request();result=await r.json();assert.ok(r.ok,JSON.stringify(result));if(r.status!==202)break;}
   assert.equal(result.analysis.totalLossKwh,800);
-  assert.equal(result.methodology.calculationVersion,29);
+  assert.equal(result.methodology.calculationVersion,31);
   assert.equal(result.methodology.transformerLimits.gridExportCeilingKw,175);
   assert.equal(result.methodology.transformerLimits.capacityConflictIntervals,4);
   assert.equal(result.methodology.transformerLimits.excludedExpectedKwh,undefined);
@@ -720,7 +725,7 @@ test('multi-meter staged publication retains partial coverage and branch/site lo
     '2025-07-02T12:00:00Z,0,80,15,150,0,0,99,600,'].join('\n');
   const f=await analysisApi(csv,equipment,record,null,null,{bindings});
   const result=await finish(f);
-  assert.equal(result.methodology.calculationVersion,30);
+  assert.equal(result.methodology.calculationVersion,32);
   const {summary:{exportCoverage},analysis}=result;
   assert.equal(exportCoverage.meterCount,2);
   assert.equal(exportCoverage.days[0].partialIntervals>=1,true);
@@ -768,7 +773,7 @@ test('multi-meter analysis distinguishes invalid inverter telemetry from observe
         .map(([column,equipmentId,measurement])=>({column,equipmentId,measurement}));
       const legacy={id:'two-meter-invalid',siteId:'site',objectKey:'two-meter-invalid.csv',rowCount:samples.length,timezone:'UTC',
         validation:JSON.stringify({intervalMinutes:60}),mapping:JSON.stringify({roles:{timestamp:'time',expectedProduction:'expected'},equipment:{signals}})};
-      const data=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store));
+      const data=performanceAnalysisModule(store);
       const record=canonical?data.performanceAnalysisInput('site'):legacy;
       const csv=[`time,meter:east:M_E_INT_EXP,east-inv-kwh,${unit} west-inv,sun,expected`,
         ...samples.map((values,i)=>[timestamp(i),...values,600,100].join(','))].join('\n');
@@ -963,7 +968,7 @@ test('positive inverter deficits create no peer or recurring findings in staged 
   for(let i=0;i<12;i++){const response=await fixture.request();result=await response.json();assert.ok(response.ok,JSON.stringify(result));if(response.status!==202)break;}
   assert.equal(result.analysis.issues.filter(i=>i.category==='Performance').length,0);
   assert.equal(result.analysis.totalLossKwh,0);assert.deepEqual(result.analysis.recurringIssues,[]);
-  assert.equal(result.methodology.calculationVersion,29);assert.equal(result.methodology.peerComparison,undefined);
+  assert.equal(result.methodology.calculationVersion,31);assert.equal(result.methodology.peerComparison,undefined);
   assert.equal(result.methodology.inverterExpectation.version,2);assert.equal(result.methodology.inverterExpectation.coverage,undefined);
   const index=await storedData([...fixture.objects].find(([key])=>key.endsWith('/review-index.json'))[1]);
   assert.deepEqual(index.analysis.recurringIssues,[]);assert.equal(fixture.db.sqlite.prepare('SELECT count(*) n FROM performance_issue_occurrences').get().n,result.analysis.issues.length);
@@ -1107,14 +1112,14 @@ test('outage-only manual analysis completes actual durable save/publication and 
  const open=async()=>{
   db=new LocalDatabase(join(directory,'shared.sqlite'),'drizzle');bucket=new LocalBucket(db,join(directory,'objects'));
   manager=new PerformanceStoreManager(join(directory,'performance'));store=manager.site('site');orm=drizzle(db);
-  const data=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store));
+  const data=performanceAnalysisModule(store);
   const assets=await orm.select().from(schema.equipmentAssets).where(eq(schema.equipmentAssets.siteId,'site'));
   fixture=await analysisApi('',assets,data.performanceAnalysisInput('site'),null,store,{db,bucket,bindings:{...schema,eq,desc,getDb:()=>orm,...traps}});
   return {data,assets};
  };
  // Initialize only through the production migrations and ordinary canonical stage/commit.
  db=new LocalDatabase(join(directory,'shared.sqlite'),'drizzle');bucket=new LocalBucket(db,join(directory,'objects'));orm=drizzle(db);
- await orm.insert(schema.siteSettings).values({id:'site',name:'Outage manual fixture'});
+ await orm.insert(schema.siteSettings).values({id:'site',name:'Outage manual fixture',...syntheticLocation});
  await orm.insert(schema.equipmentAssets).values(equipment);
  manager=new PerformanceStoreManager(join(directory,'performance'));store=manager.site('site');
  const readings=[];
@@ -1152,7 +1157,7 @@ test('outage-only manual analysis completes actual durable save/publication and 
   loss:i.estimatedLossKwh,actual:i.actualEnergyKwh,expected:i.expectedEnergyKwh,lossUnknown:i.lossUnknown,expectedUnknown:i.expectedUnknown,
   ledger:i.intervalLosses||i.evidence.intervalLosses}));
  assert.deepEqual(JSON.parse(JSON.stringify(projection(saved.analysis.issues))),projection(expected.issues));
- assert.equal(saved.analysis.totalLossKwh,expected.totalLossKwh);assert.equal(saved.parserVersion,29);assert.equal(saved.methodId,'outage-only-v2');
+ assert.equal(saved.analysis.totalLossKwh,expected.totalLossKwh);assert.equal(saved.parserVersion,31);assert.equal(saved.methodId,'outage-only-site-local-v1');
  assert.equal(saved.methodology.inputProvenance.revision,receipt.revision);
  const persistence=loadSource('app/api/performance-summary/persistence.ts',[],errors);
  const persisted=await persistence.readPersistedPerformanceIssues(db,runId);
@@ -1322,7 +1327,7 @@ async function retainedCsvFixture(t,bindings={}) {
     validation:JSON.stringify({intervalMinutes:60}),mapping:JSON.stringify({roles:{timestamp:'time',expectedProduction:'expected'},equipment:{signals:[
       ...['meter','inv'].map(id=>({column:id,equipmentId:id,measurement:'Energy'})),{column:'sun',equipmentId:'meter',measurement:'POA irradiance'}]}})};
   const schema=loadSource('db/schema.ts',[],{sql,...sqliteCore}),orm=drizzle(db);
-  await orm.insert(schema.siteSettings).values({id:'site',name:'Retained CSV response fixture'});
+  await orm.insert(schema.siteSettings).values({id:'site',name:'Retained CSV response fixture',...syntheticLocation});
   await orm.insert(schema.equipmentAssets).values(equipment.map(a=>({...a,siteId:'site'})));
   await orm.insert(schema.telemetryImports).values(record);await bucket.put(record.objectKey,csv);
   return analysisApi(csv,equipment,record,null,null,{db,bucket,bindings:{...schema,eq,desc,getDb:()=>orm,...bindings}});

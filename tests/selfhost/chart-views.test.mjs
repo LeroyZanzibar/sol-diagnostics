@@ -118,7 +118,7 @@ if (!isMainThread && workerData?.chartViewsWriter) {
         db=new LocalDatabase(path, migrations);
         assert.deepEqual(ledger(db).map(row => row.name), names);
         assert.deepEqual(ledger(db).slice(0,oldLedger.length), oldLedger);
-        assert.deepEqual(retained(db), {...before,...nativeMonitorDefaults,monthly_unconfirmed_loss:[],manual_findings:[],finding_comments:[],finding_requests:[]});
+        assert.deepEqual(retained(db), {...before,...nativeMonitorDefaults,monthly_unconfirmed_loss:[],manual_findings:[],finding_comments:[],finding_requests:[],site_timezones:[]});
         const {api}=modules(db);
         if (reopen===0) {
           assert.deepEqual(await (await api.GET()).json(), {views:[]});
@@ -135,7 +135,7 @@ if (!isMainThread && workerData?.chartViewsWriter) {
         if (reopen===0) persistedBytes=stored.settings_json;
         assert.equal(stored.settings_json,persistedBytes);
         assert.deepEqual(JSON.parse(stored.settings_json),settings);
-        assert.deepEqual(retained(db), {...before,...nativeMonitorDefaults,monthly_unconfirmed_loss:[],manual_findings:[],finding_comments:[],finding_requests:[]}, 'save/reopen never changes user settings, sites, inputs, summaries, reviews or object metadata');
+        assert.deepEqual(retained(db), {...before,...nativeMonitorDefaults,monthly_unconfirmed_loss:[],manual_findings:[],finding_comments:[],finding_requests:[],site_timezones:[]}, 'save/reopen never changes user settings, sites, inputs, summaries, reviews or object metadata');
         assert.equal(await (await new LocalBucket(db,join(root,'objects')).get('analysis/retained.json')).text(), objectBytes);
         assert.equal(db.sqlite.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
         assert.deepEqual(db.sqlite.prepare('PRAGMA foreign_key_check').all(), []);

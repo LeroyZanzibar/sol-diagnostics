@@ -10,7 +10,7 @@ import {MonthlyService,monthBounds} from '../../selfhost/monthly-rollups.mjs';
 import {formatValue} from '../../app/monthly-domain.mjs';
 const expected={id:'["@site","Expected Production",null]',equipmentId:'@site',measurement:'Expected Production',unit:'kWh'};
 const irradiance={id:'["weather","Irradiance",null]',equipmentId:'weather',measurement:'Irradiance',unit:'W/m²'};
-function fixture(t){const root=mkdtempSync(join(tmpdir(),'monthly-hardening-')),db=new LocalDatabase(join(root,'shared.sqlite'),resolve('drizzle')),performance=new PerformanceStoreManager(join(root,'performance'));db.sqlite.exec("INSERT INTO site_settings(id,name) VALUES('site','Synthetic')");const options={database:db,bucket:new LocalBucket(db,join(root,'objects')),performance},service=new MonthlyService(options);t.after(async()=>{await service.stop();performance.close();db.close();});return {root,db,performance,options,service,store:performance.site('site')};}
+function fixture(t,latitude='5.6037',longitude='-0.1870'){const root=mkdtempSync(join(tmpdir(),'monthly-hardening-')),db=new LocalDatabase(join(root,'shared.sqlite'),resolve('drizzle')),performance=new PerformanceStoreManager(join(root,'performance'));db.sqlite.prepare("INSERT INTO site_settings(id,name,latitude,longitude) VALUES('site','Synthetic',?,?)").run(latitude,longitude);const options={database:db,bucket:new LocalBucket(db,join(root,'objects')),performance},service=new MonthlyService(options);t.after(async()=>{await service.stop();performance.close();db.close();});return {root,db,performance,options,service,store:performance.site('site')};}
 async function commit(store,rows,timezone='UTC'){const p=await store.stage({source:'csv',fileName:'Synthetic.csv',timezone,intervalMinutes:60,modelRevision:'synthetic'},rows);return store.commit(p.stageId,{previewToken:p.previewToken,approveOverlap:true,modelRevision:'synthetic',actor:'synthetic'});}
 test('old in-flight calculation cannot overwrite a corrected generation from another consumer',async t=>{
  const {db,store,service,options}=fixture(t),timestamp='2024-03-01T00:00:00.000Z';await commit(store,[{timestamp,channel:expected,value:1}]);
@@ -24,7 +24,7 @@ test('old in-flight calculation cannot overwrite a corrected generation from ano
  service.calculate=original;assert.equal((await service.read('site')).telemetry.state,'current');
 });
 test('pinned local calendar splits crossing intervals, explicit zero, channel-specific coverage and missingness',async t=>{
- const {root,db,store,service,performance}=fixture(t);const timestamp='2024-03-31T18:00:00.000Z';
+ const {root,db,store,service,performance}=fixture(t,'22.57','88.36');const timestamp='2024-03-31T18:00:00.000Z';
  await commit(store,[{timestamp,channel:expected,value:12},{timestamp,channel:irradiance,value:600},{timestamp:'2024-03-31T19:00:00.000Z',channel:expected,value:0}], 'Asia/Kolkata');
  await seedMeasuredPoa({database:db,bucket:service.bucket,performance,root,samples:[{timestamp,poa:600,satellite:900,expected:12},{timestamp:'2024-03-31T19:00:00.000Z',poa:null,satellite:null,expected:0}]});
  // Later source timezone is not the reporting timezone.
@@ -35,7 +35,7 @@ test('pinned local calendar splits crossing intervals, explicit zero, channel-sp
  assert.equal(result.telemetry.months['2024-05'],undefined);
 });
 test('fall-back month counts both repeated local hours as distinct UTC intervals',async t=>{
- const {store,service}=fixture(t),bounds=monthBounds('2024-11','America/New_York'),rows=[];
+ const {store,service}=fixture(t,'40.7','-74'),bounds=monthBounds('2024-11','America/New_York'),rows=[];
  for(let at=bounds.start;at<bounds.end;at+=3600000)rows.push({timestamp:new Date(at).toISOString(),channel:expected,value:1});
  await commit(store,rows,'America/New_York');const month=(await service.read('site')).telemetry.months['2024-11'];
  assert.equal(formatValue(month.expected.value),'721');assert.equal(month.expected.state,'complete');assert.equal(month.insolation.state,'missing');assert.equal(month.insolation.value,null);

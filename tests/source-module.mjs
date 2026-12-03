@@ -1,4 +1,6 @@
 import ts from "typescript";
+import * as siteTimezone from '../selfhost/site-timezone.mjs';
+let sharedPresentation = {};
 import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { createHash, webcrypto } from "node:crypto";
@@ -16,11 +18,12 @@ export function loadSource(path, names = [], bindings = {}, transform = source =
     })] },
   }).outputText;
   const context = vm.createContext({ exports: {}, console, crypto: webcrypto, createHash, TextEncoder, TextDecoder,
-    URL, Request, Response, Headers, Blob, File, ReadableStream, CompressionStream, DecompressionStream, setTimeout, clearTimeout, ...bindings });
+    URL, Request, Response, Headers, Blob, File, ReadableStream, CompressionStream, DecompressionStream, setTimeout, clearTimeout, ...siteTimezone, ...sharedPresentation, ...bindings });
   vm.runInContext(output, context);
   return { ...context.exports, ...context.testExports };
 }
 
+sharedPresentation = loadSource('app/site-local-presentation.ts', [], loadSource('app/telemetry-time.ts'));
 let capacityBindings;
 export function modelCapacityBindings() {
   if (!capacityBindings) {

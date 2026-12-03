@@ -1,3 +1,4 @@
+import {calendarInput,calendarBindings} from './site-calendar-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -49,7 +50,7 @@ test('missing or ambiguous physical IDs cannot acquire branch proof; retained no
  finally{sqlite.close();}
  f.db.sqlite.exec("UPDATE equipment_assets SET external_id='MTR' WHERE id='meter'");
  const {equipment}=await f.service.loadPerformanceContext('site');
- const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...time,...csv,getPerformanceStoreManager:()=>f.manager,optionalPerformanceStoreManager:()=>f.manager});
+ const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...calendarBindings,...time,...csv,getPerformanceStoreManager:()=>f.manager,optionalPerformanceStoreManager:()=>f.manager});
  const projection=async revision=>new Response(analysis.canonicalAnalysisCsv(analysis.performanceAnalysisInput('site',revision),equipment)).text();
  assert.match(await projection(2),/"meter2","Energy","6"/);
  assert.doesNotMatch(await projection(2),/"meter","Energy","5"/);
@@ -112,7 +113,7 @@ test('legacy migration is explicit and replay-safe and preserves original bytes,
  const store=f.manager.site('site');
  assert.deepEqual([...store.rows()].map(r=>[r.timestamp,r.value]),[['2025-12-31T23:00:00.000Z',1],['2026-01-01T00:00:00.000Z',2]]);
  assert.ok([...store.reportingRows()].every(r=>r.owner.metadata.branchExportMeterSources===undefined));
- const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...time,...csv,getPerformanceStoreManager:()=>f.manager,optionalPerformanceStoreManager:()=>f.manager});
+ const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...calendarBindings,...time,...csv,getPerformanceStoreManager:()=>f.manager,optionalPerformanceStoreManager:()=>f.manager});
  const {equipment}=await f.service.loadPerformanceContext('site');
  const projected=await new Response(analysis.canonicalAnalysisCsv(analysis.performanceAnalysisInput('site'),equipment)).text();
  assert.equal(projected,'Timestamp,Equipment,Measurement,Value,Unit,Expected Production\n');
@@ -130,18 +131,18 @@ test('explicit channel IDs for non-meters stay distinct in the real staged store
 });
 test('meter directions merge independently across API and CSV, survive reopen, and leave analysis inputs current',async t=>{
  const f=await fixture(t),store=f.manager.site('site');
- const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...time,getPerformanceStoreManager:()=>f.manager,optionalPerformanceStoreManager:()=>f.manager});
+ const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...calendarBindings,...time,getPerformanceStoreManager:()=>f.manager,optionalPerformanceStoreManager:()=>f.manager});
  const {equipment}=await f.service.loadPerformanceContext('site');
  const legacy=(await f.preview([r(t0,5),r(t1,null),r(t0,6,{equipmentId:'meter2'}),r(t0,-77,{measurement:'Other',unit:'kWh'}),r(t0,20,{equipmentId:'@site',measurement:'Expected Production'})])).preview;
  await f.commit(legacy);
- const previous=analysis.performanceAnalysisInput('site'),p=analysis.captureAnalysisProvenance('retained-analysis',previous,equipment);
+ const previous=calendarInput(analysis.performanceAnalysisInput('site')),p=analysis.captureAnalysisProvenance('retained-analysis',previous,equipment);
  const analysisCsv=async record=>new Response(analysis.canonicalAnalysisCsv(record,equipment)).text();
  const before=await analysisCsv(previous);
  const text='time,device,metric,value,unit\n2026-01-01T00:00Z,MTR,M_E_INT_IMP,-4000,Wh\n2026-01-01T01:00Z,MTR,Imported energy,0,kWh\n2026-01-02T00:00Z,MTR2,M_E_INT_IMP,2,kWh';
  const preview=await f.shared.retainImport(csvMeta(text,{mapping:{timestamp:'time',equipment:'device',measurement:'metric',value:'value',unit:'unit'},equipmentMapping:{signals:[]}}),new Response(text).body,['time','device','metric','value','unit']);
  assert.equal(preview.counts.added,3);assert.equal(preview.counts.overlapping,0);await f.commit(preview);
  assert.equal(await analysisCsv(analysis.performanceAnalysisInput('site')),before);
- const next=analysis.captureAnalysisProvenance('new-analysis',analysis.performanceAnalysisInput('site'),equipment);
+ const next=analysis.captureAnalysisProvenance('new-analysis',calendarInput(analysis.performanceAnalysisInput('site')),equipment);
  assert.deepEqual(JSON.parse(JSON.stringify(next.scopes)),JSON.parse(JSON.stringify(p.scopes)));assert.deepEqual([...next.hashes],[...p.hashes]);
  assert.equal(analysis.assessAnalysisFreshness('site','retained-analysis').status,'current');
  const changedImport=(await f.preview([r(t0,-7,{measurement:'M_E_INT_IMP'})])).preview;

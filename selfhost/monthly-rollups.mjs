@@ -1,3 +1,4 @@
+import {readSiteTimezone, siteTimezoneFromReader} from './site-timezone.mjs';
 import {createHash} from 'node:crypto';
 import {setImmediate as yieldNow} from 'node:timers/promises';
 import {MonthlyStore} from './monthly-store.mjs';
@@ -5,7 +6,7 @@ import {reportingIrradianceSelection} from '../db/reporting-irradiance.mjs';
 
 import {fraction,add,multiply,projectionRows,calculatedRows,MonthlyError} from '../app/monthly-domain.mjs';
 
-const VERSION=4,HOUR=3600000;
+const VERSION=5,HOUR=3600000;
 const isExpected=channel=>channel.equipmentId==='@site'&&channel.measurement==='Expected Production'&&channel.unit==='kWh';
 const IRRADIANCE=new Set(['Irradiance','POA irradiance','GHI irradiance']);
 const formatters=new Map();
@@ -75,9 +76,9 @@ class QualityReader {
 
 export class MonthlyService {
   constructor({database,bucket,performance}){Object.assign(this,{database,bucket,performance});this.inputs=new MonthlyStore(database);this.inflight=new Map();this.stopped=false;}
-  selectionKey(configuration){return JSON.stringify(['uploaded-interval-poa',1,configuration.irradianceChannelId??null]);}
+  selectionKey(configuration,binding=''){return JSON.stringify(['uploaded-interval-poa',1,configuration.irradianceChannelId??null,binding]);}
   async calculate(siteId,configuration,dataset){
-    const store=this.performance.site(siteId),revision=dataset.revision,selectionKey=this.selectionKey(configuration),channels=new Map(),expectedChannels=new Map();
+    const store=this.performance.site(siteId),revision=dataset.revision,selectionKey=this.selectionKey(configuration,JSON.stringify([dataset.siteTimezone.binding,dataset.siteTimezone.timezone])),channels=new Map(),expectedChannels=new Map();
     const scope={start:dataset.timestampStart,end:dataset.timestampEnd,measurements:['Expected Production',...IRRADIANCE]};
     for(const row of store.rows(revision,scope)){
       if(IRRADIANCE.has(row.channel.measurement))channels.set(row.channel.id,row.channel);
@@ -147,7 +148,9 @@ export class MonthlyService {
   async refreshOnce(siteId){
     const config=this.inputs.read(siteId).configuration;
     if(!this.performance.hasData(siteId))return {state:'missing',sourceRevision:0,timezone:null,months:{},candidates:[],poa:{state:config.irradianceChannelId?'selection-required':'missing',selectedSourceId:config.irradianceChannelId??null,candidates:[],reason:config.irradianceChannelId?'The saved uploaded series is unavailable. Select an available series.':'No uploaded irradiance series is available.'},selectionRequired:!!config.irradianceChannelId,selectedChannelId:null,expectedChannelId:null,expectedUnavailableReason:null};
-    const dataset=this.performance.site(siteId).describe(),key=this.selectionKey(config);
+    const siteTimezone=readSiteTimezone(this.database,siteId),stored=this.performance.site(siteId).describe();
+    if(siteTimezone.status!=='resolved')return {state:'missing',sourceRevision:stored.revision,timezone:null,months:{},candidates:[],selectionRequired:false,selectedChannelId:null,expectedChannelId:null,expectedUnavailableReason:siteTimezone.reason,siteTimezone};
+    const dataset={...stored,timezone:siteTimezone.timezone,siteTimezone},key=this.selectionKey(config,JSON.stringify([siteTimezone.binding,siteTimezone.timezone]));
     const cached=await this.database.prepare('SELECT * FROM monthly_rollups WHERE site_id=?').bind(siteId).first();
     if(cached?.source_revision===dataset.revision&&cached.selection_key===key&&cached.calculation_version===VERSION){const saved=JSON.parse(cached.payload_json);if(saved.poa&&!saved.retryablePoa)return saved;}
     const payload=await this.calculate(siteId,config,dataset);
@@ -156,7 +159,8 @@ export class MonthlyService {
     // recovered by this head check on every read and the startup/periodic sweep.
     const published=this.database.withSynchronousWrite(write=>{
       const current=this.inputs.snapshot(write,siteId);
-      if(this.selectionKey(current.configuration)!==key||this.performance.site(siteId).describe().revision!==dataset.revision)return false;
+      const zone=siteTimezoneFromReader(write,siteId);
+      if(this.selectionKey(current.configuration,JSON.stringify([zone.binding,zone.timezone]))!==key||this.performance.site(siteId).describe().revision!==dataset.revision)return false;
       write.run('INSERT INTO monthly_rollups VALUES (?,?,?,?,?,?) ON CONFLICT(site_id) DO UPDATE SET source_revision=excluded.source_revision,selection_key=excluded.selection_key,calculation_version=excluded.calculation_version,payload_json=excluded.payload_json,updated_at=excluded.updated_at',siteId,dataset.revision,key,VERSION,JSON.stringify(payload),new Date().toISOString());return true;
     });
     return published?payload:{...payload,state:'refreshing'};
@@ -164,7 +168,7 @@ export class MonthlyService {
   async read(siteId){
     let telemetry;for(let tries=0;tries<2;tries++){telemetry=await this.refresh(siteId);if(telemetry.state!=='refreshing')break;}
     const current=this.inputs.read(siteId),head=this.performance.hasData(siteId)?this.performance.site(siteId).describe().revision:0;
-    if(head!==telemetry.sourceRevision||head>0&&this.selectionKey(current.configuration)!==telemetry.selectionKey)telemetry={...telemetry,state:'refreshing'};
+    if(head!==telemetry.sourceRevision||head>0&&telemetry.state!=='missing'&&this.selectionKey(current.configuration,JSON.stringify([readSiteTimezone(this.database,siteId).binding,readSiteTimezone(this.database,siteId).timezone]))!==telemetry.selectionKey)telemetry={...telemetry,state:'refreshing'};
     const projections=projectionRows(current.configuration);
     // Compose at read time: utility, forecast and model edits need no reimport,
     // telemetry-cache rewrite or mutation of saved analysis results.

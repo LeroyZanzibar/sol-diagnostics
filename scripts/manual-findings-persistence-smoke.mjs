@@ -43,7 +43,7 @@ function noAnalysis(stored) {
   'Manual-only site must not acquire automatic analysis, reviews or imports');
 }
 function assertScenario({manual, threads, confirmedLoss, ids}) {
-  assert.equal(manual.timezone, 'UTC');
+  assert.equal(manual.timezone, 'America/New_York');
   assert.deepEqual(manual.equipment, []);
   assert.equal(manual.issues.length, 3);
   for (const [kind, loss, type] of [['positive', 123.25, 'Underperformance'], ['unknown', null, 'Data issue'], ['zero', 0, 'Outage']]) {
@@ -64,7 +64,7 @@ function assertScenario({manual, threads, confirmedLoss, ids}) {
   }
   assert.equal(confirmedLoss.state, 'current');
   assert.equal(confirmedLoss.analysisRunId, null);
-  assert.equal(confirmedLoss.timezone, 'UTC');
+  assert.equal(confirmedLoss.timezone, 'America/New_York');
   assert.deepEqual(Object.keys(confirmedLoss.months), ['2026-01']);
   const january = confirmedLoss.months['2026-01'];
   assert.deepEqual(january.value, {n: '493', d: '4'}, 'Independent known subtotal: 123.25 + zero; Unknown is not zero');

@@ -22,7 +22,7 @@ function fixture(t){
  const root=mkdtempSync(join(tmpdir(),'monthly-expected-channel-'));let db,performance,service;
  function open(){db=new LocalDatabase(join(root,'shared.sqlite'),resolve('drizzle'));performance=new PerformanceStoreManager(join(root,'performance'));service=new MonthlyService({database:db,bucket:new LocalBucket(db,join(root,'objects')),performance});}
  async function close(){await service.stop();performance.close();db.close();}
- open();db.sqlite.prepare('INSERT INTO site_settings(id,name) VALUES (?,?)').run('site','Synthetic expected channel');
+ open();db.sqlite.prepare("INSERT INTO site_settings(id,name,latitude,longitude) VALUES (?,?,'5.6037','-0.1870')").run('site','Synthetic expected channel');
  t.after(close);
  return {root,get db(){return db;},get service(){return service;},get store(){return performance.site('site');},async reopen(){await close();open();}};
 }
@@ -79,6 +79,6 @@ test('reopened version-1 named-channel cache is recomputed without a new import'
  await f.reopen();assert.equal(f.db.sqlite.prepare('SELECT calculation_version FROM monthly_rollups').get().calculation_version,1);
  const result=await f.service.read('site'),cached=f.db.sqlite.prepare('SELECT * FROM monthly_rollups WHERE site_id=?').get('site');
  assert.equal(formatValue(result.telemetry.months['2026-01'].expected.value),'36');assert.equal(result.telemetry.expectedChannelId,expectedId('forecast'));
- assert.equal(cached.calculation_version,4);assert.equal(JSON.parse(cached.payload_json).calculationVersion,4);
+ assert.equal(cached.calculation_version,5);assert.equal(JSON.parse(cached.payload_json).calculationVersion,5);
  assert.equal(cached.source_revision,1);assert.deepEqual(f.store.describe(),dataset);assert.deepEqual(expectedRows(f,1),retained);
 });

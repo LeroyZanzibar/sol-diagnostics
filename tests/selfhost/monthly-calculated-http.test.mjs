@@ -41,14 +41,14 @@ test('built HTTP calculated metrics: saved scientific DC ratings, exact inputs, 
  for(const site of [f.siteId,other]){await saveConfiguration(site,config);await post(site,{action:'utility',revision:1,rows:[{month:'2026-01',...raw}]});assert.deepEqual((await get(site)).utility['2026-01'],raw);}
  const beforeImport=await get(),otherBefore=await get(other),savedModel=await f.request(`/api/equipment?siteId=${f.siteId}`);
  assert.deepEqual(beforeImport.capacity,expected.capacity?{dcKwp:expected.capacity,unavailableReason:null}:null);assert.deepEqual(otherBefore.capacity.dcKwp,{n:'300',d:'1'});
- const readings=[0,1].flatMap(hour=>{const timestamp=`2026-01-01T0${hour}:00:00Z`;return [
+ const readings=[0,1].flatMap(hour=>{const timestamp=`2026-01-01T0${hour+5}:00:00Z`;return [
   {timestamp,equipmentId:'@site',measurement:'Expected Production',channelId:'forecast',unit:'kWh',value:5000},
   {timestamp,equipmentId:'weather',measurement:'Irradiance',unit:'W/m²',value:500},
   {timestamp,equipmentId:'meter',measurement:'Energy',unit:'kWh',value:1}
  ];});
  await f.stop();
  const seedDb=new LocalDatabase(join(f.directory,'sol-diagnostics.sqlite'),resolve('drizzle')),seedPerformance=new PerformanceStoreManager(join(f.directory,'performance'));
- try{await seedMeasuredPoa({database:seedDb,bucket:new LocalBucket(seedDb,join(f.directory,'objects')),performance:seedPerformance,root:f.directory,siteId:f.siteId,samples:[0,1].map(hour=>({timestamp:`2026-01-01T0${hour}:00:00.000Z`,poa:500,satellite:500,expected:5000}))});}finally{seedPerformance.close();seedDb.close();}
+ try{await seedMeasuredPoa({database:seedDb,bucket:new LocalBucket(seedDb,join(f.directory,'objects')),performance:seedPerformance,root:f.directory,siteId:f.siteId,samples:[0,1].map(hour=>({timestamp:`2026-01-01T0${hour+5}:00:00.000Z`,poa:500,satellite:500,expected:5000}))});}finally{seedPerformance.close();seedDb.close();}
  await f.start();let current=await get();
  assert.deepEqual(current.utility,beforeImport.utility);assert.deepEqual(current.configuration,beforeImport.configuration);assert.equal(current.telemetry.sourceRevision,1);
  assert.deepEqual(Object.keys(current.calculated['2026-01']),oracle.keys);

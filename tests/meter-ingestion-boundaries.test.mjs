@@ -1,3 +1,4 @@
+import {calendarInput,calendarBindings} from './site-calendar-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -65,7 +66,7 @@ test('an import-first SQLite dataset cannot set production duration or phase; su
   t.after(()=>{manager.close();db.close();rmSync(path,{recursive:true,force:true});});
   db.sqlite.exec("INSERT INTO site_settings(id,name) VALUES ('site','Solar site'); INSERT INTO equipment_assets(id,site_id,type,name,external_id) VALUES ('a','site','revenue_meter','East','A'),('b','site','revenue_meter','West','B');");
   const bindings={...ingest,...time,...csv,getDatabaseBinding:()=>db,getBucketBinding:()=>bucket,getPerformanceStoreManager:()=>manager,optionalPerformanceStoreManager:()=>manager,depotCleanupInProgress:async()=>false};
-  const a=loadSource('app/api/performance-data/analysis.ts',[],bindings);
+  const a=loadSource('app/api/performance-data/analysis.ts',[],{...bindings,...calendarBindings});
   const svc=loadSource('app/api/performance-data/service.ts',[],{...bindings,branchMeterSources:a.branchMeterSources});
   const route=loadSource('app/api/performance-data/route.ts',[],{...bindings,...svc});
   const preview=(readings,extra={})=>svc.previewPerformanceJson({siteId:'site',timezone:'UTC',timestampConvention:'end',readings,...extra});
@@ -79,7 +80,7 @@ test('an import-first SQLite dataset cannot set production duration or phase; su
   save(await preview(production));
   assert.equal(store.describe().intervalMinutes,60);
   assert.equal(await reportedCadence(),60);
-  const first=a.performanceAnalysisInput('site'), provenance=a.captureAnalysisProvenance('first',first,equipment);
+  const first=calendarInput(a.performanceAnalysisInput('site')), provenance=a.captureAnalysisProvenance('first',first,equipment);
   assert.deepEqual(Array.from(provenance.scopes,s=>[s.start,s.end]),[[stamp('01'),stamp('02')]]);
   const snapshot=()=>new Response(a.canonicalAnalysisCsv(a.performanceAnalysisInput('site'),equipment)).text();
   const before=await snapshot();
@@ -102,8 +103,8 @@ test('historical SQLite data counts meter components once, omits competing chann
   const rows=[cell('00','a',60,'Site total export (kWh)'),cell('00','a',60,'Site Export Total (kWh)'),cell('00','a',20,east),cell('00','b',40,west),cell('01','a',20,east),plainEast('01',20),cell('01','b',40,west),cell('02','a',0,east),plainEast('02',null),cell('02','b',40,west),cell('03','a',99,'plant_combined_energy'),cell('04','a',3,null,'Imported energy')];
   const stage=await store.stage({source:'csv',fileName:'legacy.csv',timezone:'UTC',intervalMinutes:60,modelRevision:'model'},rows);
   store.commit(stage.stageId,{previewToken:stage.previewToken,approveOverlap:false,modelRevision:'model',actor:'test'});
-  const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...time,...csv,getPerformanceStoreManager:()=>manager,optionalPerformanceStoreManager:()=>manager});
-  const record=analysis.performanceAnalysisInput('site');
+  const analysis=loadSource('app/api/performance-data/analysis.ts',[],{...calendarBindings,...time,...csv,getPerformanceStoreManager:()=>manager,optionalPerformanceStoreManager:()=>manager});
+  const record=calendarInput(analysis.performanceAnalysisInput('site'));
   const extract=async assets=>(await new Response(analysis.canonicalAnalysisCsv(record,assets)).text()).trim().split('\n').slice(1).map(line=>line.split(',').map(item=>item.slice(1,-1)).slice(0,4));
   const projected=await extract(equipment);
   assert.deepEqual(projected.filter(row=>row[1]==='a').map(row=>[row[0],row[3]]),[[stamp('00'),'20'],[stamp('01'),''],[stamp('02'),'0']]);

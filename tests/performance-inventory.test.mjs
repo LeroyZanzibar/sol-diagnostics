@@ -5,7 +5,7 @@ import {loadSource} from './source-module.mjs';
 function inventory(manager) {
   const sites=[{id:'canonical',name:'Canonical site'},{id:'empty',name:'Empty site'},{id:'legacy',name:'Legacy site'}];
   const route=loadSource('app/api/site-settings/route.ts',[],{
-    Error,asc:value=>value,siteSettings:{name:'name'},telemetryImports:{siteId:'site_id'},
+    Error,getDatabaseBinding:()=>null,readSiteTimezone:()=>({status:'unresolved',timezone:null,reason:'Inventory-only fixture'}),asc:value=>value,siteSettings:{name:'name'},telemetryImports:{siteId:'site_id'},
     getDb:()=>({select:()=>({from:()=>({orderBy:async()=>sites})}),selectDistinct:()=>({from:async()=>[{siteId:'legacy'}]})}),
     optionalPerformanceStoreManager:()=>manager,
   });

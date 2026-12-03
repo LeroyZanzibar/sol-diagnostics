@@ -53,6 +53,7 @@ const cases=[
 async function fixture(t){
   const root=mkdtempSync(join(tmpdir(),'sol-unknown-projections-')),filename=join(root,'shared.sqlite'),objects=join(root,'objects');
   let db=new LocalDatabase(filename,resolve('drizzle')),bucket=new LocalBucket(db,objects);
+  db.sqlite.exec("INSERT INTO site_settings(id,name) VALUES('site','Retained unresolved site')");
   t.after(()=>{db.close();rmSync(root,{recursive:true,force:true});});
   const bindings={...review,...checkpoint,...availability,getDatabaseBinding:()=>db,getBucketBinding:()=>bucket,
     savedAnalysisProvenance:()=>null,assessAnalysisFreshness:()=>({status:'unknown',reasons:[],dependencyScope:'analysis-range'})};

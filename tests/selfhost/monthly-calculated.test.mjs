@@ -11,7 +11,7 @@ import {MonthlyService} from '../../selfhost/monthly-rollups.mjs';
 import {MonthlyStore} from '../../selfhost/monthly-store.mjs';
 import {emptyConfiguration} from '../../app/monthly-domain.mjs';
 function seed(db,site,quantity){
- db.sqlite.prepare('INSERT INTO site_settings(id,name,array_model_verified) VALUES (?,?,0)').run(site,'Synthetic '+site);
+ db.sqlite.prepare("INSERT INTO site_settings(id,name,array_model_verified,latitude,longitude) VALUES (?,?,0,'5.6037','-0.1870')").run(site,'Synthetic '+site);
  const insert=db.sqlite.prepare('INSERT INTO equipment_assets(id,site_id,type,name,external_id,parent_id,module_rated_capacity_w,quantity) VALUES(?,?,?,?,?,?,?,?)');
  for(const [id,type,parent,watts,q] of [['meter','revenue_meter',null,'',1],['inv','inverter','meter','',1],['mod','module_group','inv','4e2',quantity]])insert.run(site+'-'+id,site,type,id,id,parent?site+'-'+parent:null,watts,q);
 }

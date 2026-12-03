@@ -9,7 +9,7 @@ const base={equipmentId:'@site',type:'Underperformance',startDateTime:'2026-06-3
 const number=x=>Number(x.n)/Number(x.d);
 async function select(f,id){const s=f.runtime.inputs.read('site'),c={...s.configuration,irradianceChannelId:id},p=f.runtime.inputs.preview('site',s.revision,c);await f.runtime.validateSelection('site',c);f.runtime.inputs.saveConfiguration('site',s.revision,c,p.token);}
 test('manual reporting reuses selected logical irradiance, aliases and conflict exclusion at current revision',async t=>{
- const f=fixture(t);f.db.sqlite.prepare('INSERT INTO site_settings(id,name) VALUES (?,?)').run('site','Manual site');
+ const f=fixture(t);f.db.sqlite.prepare('INSERT INTO site_settings(id,name,latitude,longitude) VALUES (?,?,?,?)').run('site','Manual site','5.6','-0.18');
  const store=new FindingStore(f.db);const saved=store.saveManual('site',{...base,requestId:randomUUID()});
  const a={id:'a',equipmentId:'weather-a',measurement:'Irradiance',unit:'W/m²'},alias={...a,id:'alias',measurement:'POA irradiance'},b={...a,id:'b',equipmentId:'weather-b',unit:'Wh/m²'};
  async function commit(rows){const s=f.performance.site('site'),p=await s.stage({source:'csv',fileName:'synthetic',timezone:'UTC',intervalMinutes:30,modelRevision:'test'},rows);s.commit(p.stageId,{previewToken:p.previewToken,approveOverlap:true,modelRevision:'test',actor:'Local Analyst'});}
@@ -25,17 +25,17 @@ test('manual reporting reuses selected logical irradiance, aliases and conflict 
  const key=issue.eventKey;store.saveManual('site',{...base,id:saved.id,version:1,status:'Unreviewed',requestId:randomUUID()});loss=plain(await f.service().readMonthlyReviewedLoss('site'));assert.equal(number(loss.unconfirmedLoss.months['2026-07'].value),120);assert.equal(read().eventKey,key);
  await f.reopen();assert.equal(read().allocation.method,'resource');assert.equal(read().status,'Unreviewed');
 });
-test('first telemetry import binds manual reporting to the site timezone without changing event instants',async t=>{
- const f=fixture(t);f.db.sqlite.prepare('INSERT INTO site_settings(id,name) VALUES (?,?)').run('site','Late import timezone');
+test('first telemetry import cannot change location-bound manual reporting or event instants',async t=>{
+ const f=fixture(t);f.db.sqlite.prepare('INSERT INTO site_settings(id,name,latitude,longitude) VALUES (?,?,?,?)').run('site','Late import timezone','40.7','-74');
  const store=new FindingStore(f.db),saved=store.saveManual('site',{...base,startDateTime:'2026-07-01T00:00:00Z',endDateTime:'2026-07-01T01:00:00Z',requestId:randomUUID()});
- assert.equal(number((await f.loss()).months['2026-07'].value),120);
- const data=f.performance.site('site'),preview=await data.stage({source:'csv',fileName:'timezone-first-import',timezone:'America/New_York',intervalMinutes:60,modelRevision:'test'},[{timestamp:'2026-07-01T00:00:00Z',channel:{id:'poa',equipmentId:'weather',measurement:'Irradiance',unit:'Wh/m²'},value:100}]);
+ assert.equal(number((await f.loss()).months['2026-06'].value),120);
+ const data=f.performance.site('site'),preview=await data.stage({source:'csv',fileName:'timezone-first-import',timezone:'America/Los_Angeles',intervalMinutes:60,modelRevision:'test'},[{timestamp:'2026-07-01T00:00:00Z',channel:{id:'poa',equipmentId:'weather',measurement:'Irradiance',unit:'Wh/m²'},value:100}]);
  data.commit(preview.stageId,{previewToken:preview.previewToken,approveOverlap:false,modelRevision:'test',actor:'Local Analyst'});
  const issue=f.bindings().readManualFindings('site')[0];assert.equal(issue.timezone,'America/New_York');assert.equal(issue.startDateTime,saved.startDateTime);
  assert.equal(number((await f.loss()).months['2026-06'].value),120);assert.deepEqual(store.getManual('site',saved.id),saved,'Read-time reporting must not rewrite the original input');
 });
 test('DST elapsed fallback uses actual duration and local-month clipping without duplicate totals',async t=>{
- const f=fixture(t);f.db.sqlite.prepare('INSERT INTO site_settings(id,name) VALUES (?,?)').run('site','DST');
+ const f=fixture(t);f.db.sqlite.prepare('INSERT INTO site_settings(id,name,latitude,longitude) VALUES (?,?,?,?)').run('site','DST','40.7','-74');
  const store=new FindingStore(f.db);store.saveManual('site',{...base,startDateTime:'2024-10-31T23:00:00-04:00',endDateTime:'2024-11-03T02:00:00-05:00',timezone:'America/New_York',estimatedLossKwh:520,requestId:randomUUID()});
  const issue=f.bindings().readManualFindings('site')[0],loss=await f.loss();
  // Independent elapsed oracle: 1 October hour + 51 November hours (including repeated hour).
@@ -43,7 +43,7 @@ test('DST elapsed fallback uses actual duration and local-month clipping without
  const clipped=periods.clipIssueToReport(issue,{from:'2024-11-03',through:'2024-11-03'});assert.equal(clipped.estimatedLossKwh,30);
 });
 test('local ambiguous/nonexistent dates are rejected, explicit DST occurrences accepted',async t=>{
- const f=fixture(t);f.db.sqlite.prepare('INSERT INTO site_settings(id,name) VALUES (?,?)').run('site','DST');
+ const f=fixture(t);f.db.sqlite.prepare('INSERT INTO site_settings(id,name,latitude,longitude) VALUES (?,?,?,?)').run('site','DST','40.7','-74');
  const bindings=f.bindings(),time=load('app/telemetry-time.ts'),api=load('app/api/manual-findings/route.ts',{...bindings,...time,manualTimezone:()=> 'America/New_York'});
  const post=(startDateTime,endDateTime)=>api.POST(new Request('http://test/api/manual-findings',{method:'POST',body:JSON.stringify({...base,siteId:'site',startDateTime,endDateTime,requestId:randomUUID()})}));
  assert.equal((await post('2024-11-03T01:30','2024-11-03T03:00')).status,409);assert.equal((await post('2024-03-10T02:30','2024-03-10T04:00')).status,409);

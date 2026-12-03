@@ -1,3 +1,4 @@
+import {calendarInput,calendarBindings} from './site-calendar-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -34,7 +35,7 @@ test('base CSV attribution survives reopen only when proven by the effective cel
   const bindings = { ...time,...csv,...ingest,getPerformanceStoreManager:()=>manager,optionalPerformanceStoreManager:()=>manager,
     getDatabaseBinding:()=>db,getBucketBinding:()=>bucket,depotCleanupInProgress:async()=>false };
 
-  const analysis = loadSource('app/api/performance-data/analysis.ts',[],bindings);
+  const analysis = loadSource('app/api/performance-data/analysis.ts',[],{...bindings,...calendarBindings});
   const svc = loadSource('app/api/performance-data/service.ts',[],{...bindings,branchMeterSources:analysis.branchMeterSources});
   const visit = (record, equipment) => new Response(analysis.canonicalAnalysisCsv(record,equipment)).text();
   const stage = async (service, input, text) => {
@@ -70,7 +71,7 @@ test('base CSV attribution survives reopen only when proven by the effective cel
   const single = await svc.loadPerformanceContext('site');
   db.sqlite.exec("INSERT INTO equipment_assets(id,site_id,type,name,external_id) VALUES ('west','site','revenue_meter','West','device-west');");
   const context = await svc.loadPerformanceContext('site');
-  const current = () => analysis.performanceAnalysisInput('site');
+  const current = () => calendarInput(analysis.performanceAnalysisInput('site'));
   const store = manager.site('site');
   const first = store.describe();
   assert.deepEqual([...store.rows()].map(r=>[r.channel.id,r.value]),[[energyId('east'),120],[energyId('east'),30],[energyId('east'),99]]);

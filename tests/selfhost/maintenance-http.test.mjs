@@ -56,7 +56,7 @@ async function seed(f,migrations){
     const bucket=new LocalBucket(db,join(f.directory,'objects'));
     // red-mesa was targeted by legacy cleanup; preserving it proves startup did not invoke cleanup.
     for(const id of [DEPOT_SITE_ID,'red-mesa','other-site']){
-      db.sqlite.prepare('INSERT INTO site_settings(id,name) VALUES (?,?)').run(id,`Synthetic ${id}`);
+      db.sqlite.prepare("INSERT INTO site_settings(id,name,latitude,longitude) VALUES (?,?,'5.6037','-0.1870')").run(id,`Synthetic ${id}`);
       if(id===DEPOT_SITE_ID)continue;
       db.sqlite.prepare('INSERT INTO equipment_assets(id,site_id,type,name,external_id) VALUES (?,?,?,?,?)').run(`${id}-meter`,id,'revenue_meter','Retained synthetic meter',`${id}-meter`);
       const key=`mapped/${id}/retained.csv`,body=`Timestamp,Energy\n2026-05-01T00:00:00Z,1\n# ${id}\n`;

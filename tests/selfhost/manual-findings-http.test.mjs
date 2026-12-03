@@ -15,29 +15,29 @@ test('production HTTP manual findings and comments: no analysis, resource correc
  const thread=(id,origin='manual',runId='')=>`/api/finding-comments?${new URLSearchParams({siteId:f.siteId,issueId:id,origin,runId})}`;
  const postComment=(issueId,p,origin='manual',runId='')=>lossRequest(f,'/api/finding-comments',{body:{siteId:f.siteId,issueId,origin,runId,requestId:randomUUID(),...p}});
  assert.equal((await get()).issues.length,0);assert.equal(f.inspect(db=>db.prepare('SELECT COUNT(*) n FROM analysis_runs').get().n),0);
- const base={equipmentId:'@site',type:'Underperformance',startDateTime:'2026-01-31T23:30:00Z',endDateTime:'2026-02-01T01:30:00Z',estimatedLossKwh:120};
+ const base={equipmentId:'@site',type:'Underperformance',startDateTime:'2026-02-01T04:30:00Z',endDateTime:'2026-02-01T06:30:00Z',estimatedLossKwh:120};
  const requestId=randomUUID(),created=await save({...base,requestId,initialComment:'Manual initial comment'}),id=created.finding.id;
  assert.equal(created.finding.status,'Confirmed');assert.equal(created.issues[0].allocation.method,'elapsed');assert.equal(created.issues[0].evidenceSignature,undefined);
  assert.equal((await save({...base,requestId,initialComment:'Manual initial comment'})).finding.id,id,'same request does not duplicate');
  assert.equal((await get()).issues.length,1);let snapshot=await monthly();assert.equal(snapshot.confirmedLoss.state,'current');assert.equal(value(snapshot.confirmedLoss.months['2026-01'].value),30);assert.equal(value(snapshot.confirmedLoss.months['2026-02'].value),90);
  const another=await save(base);assert.notEqual(another.finding.id,id,'same semantic event is permitted without deduplication');await save({...base,id:another.finding.id,version:1,status:'Dismissed'});
  // Ordinary canonical import, no analysis. Legacy W/m² channel values are interval Wh/m².
- await f.commit([{timestamp:'2026-01-31T23:00:00Z',equipmentId:'weather',measurement:'Irradiance',unit:'W/m²',value:100}]);
+ await f.commit([{timestamp:'2026-02-01T04:00:00Z',equipmentId:'weather',measurement:'Irradiance',unit:'W/m²',value:100}]);
  let issue=(await get()).issues.find(x=>x.id===id);assert.equal(issue.allocation.method,'resource');assert.equal(issue.intervalLosses.length,1);assert.equal(issue.intervalLosses[0].lossKwh,120);
  snapshot=await monthly();assert.equal(value(snapshot.confirmedLoss.months['2026-01'].value),120);assert.equal(value(snapshot.confirmedLoss.months['2026-02'].value),0);
- await f.commit([{timestamp:'2026-02-01T00:00:00Z',equipmentId:'weather',measurement:'POA irradiance',unit:'W/m²',value:150}]);
+ await f.commit([{timestamp:'2026-02-01T05:00:00Z',equipmentId:'weather',measurement:'POA irradiance',unit:'W/m²',value:150}]);
  issue=(await get()).issues.find(x=>x.id===id);assert.equal(issue.allocation.channelIds.length,2);snapshot=await monthly();assert.equal(value(snapshot.confirmedLoss.months['2026-01'].value),30);assert.equal(value(snapshot.confirmedLoss.months['2026-02'].value),90);
- await f.commit([{timestamp:'2026-02-01T00:00:00Z',equipmentId:'weather',measurement:'POA irradiance',unit:'W/m²',value:50}]);
+ await f.commit([{timestamp:'2026-02-01T05:00:00Z',equipmentId:'weather',measurement:'POA irradiance',unit:'W/m²',value:50}]);
  snapshot=await monthly();assert.equal(value(snapshot.confirmedLoss.months['2026-01'].value),60);assert.equal(value(snapshot.confirmedLoss.months['2026-02'].value),60);
  // Accepted reporting-source changes apply on the next read, without analysis or recalculate.
  const select=async measurement=>{const current=await monthly(),configuration={...current.configuration,irradianceChannelId:JSON.stringify(['weather',measurement,null])};const preview=await lossRequest(f,'/api/monthly-data',{body:{siteId:f.siteId,action:'preview',revision:current.revision,configuration}});await lossRequest(f,'/api/monthly-data',{body:{siteId:f.siteId,action:'configuration',revision:current.revision,configuration,previewToken:preview.token}});};
- await f.commit([{timestamp:'2026-02-01T00:00:00Z',equipmentId:'weather',measurement:'GHI irradiance',unit:'W/m²',value:0}]);
+ await f.commit([{timestamp:'2026-02-01T05:00:00Z',equipmentId:'weather',measurement:'GHI irradiance',unit:'W/m²',value:0}]);
  await select('GHI irradiance');assert.equal((await get()).issues.find(x=>x.id===id).allocation.method,'elapsed');
- await f.commit([{timestamp:'2026-02-01T00:00:00Z',equipmentId:'weather',measurement:'GHI irradiance',unit:'W/m²',value:200}]);
+ await f.commit([{timestamp:'2026-02-01T05:00:00Z',equipmentId:'weather',measurement:'GHI irradiance',unit:'W/m²',value:200}]);
  snapshot=await monthly();assert.equal(value(snapshot.confirmedLoss.months['2026-02'].value),120);assert.equal((await get()).issues.find(x=>x.id===id).allocation.method,'resource');
  await select('POA irradiance');snapshot=await monthly();assert.equal(value(snapshot.confirmedLoss.months['2026-01'].value),60);assert.equal(value(snapshot.confirmedLoss.months['2026-02'].value),60);
  // Total and boundaries edit trigger complete-event renormalization.
- await save({...base,id,version:1,estimatedLossKwh:200,endDateTime:'2026-02-01T00:30:00Z'});snapshot=await monthly();assert.ok(Math.abs(value(snapshot.confirmedLoss.months['2026-01'].value)-400/3)<1e-10);
+ await save({...base,id,version:1,estimatedLossKwh:200,endDateTime:'2026-02-01T05:30:00Z'});snapshot=await monthly();assert.ok(Math.abs(value(snapshot.confirmedLoss.months['2026-01'].value)-400/3)<1e-10);
  const unknown=await save({...base,estimatedLossKwh:null,type:'Data issue'}),zero=await save({...base,estimatedLossKwh:0,type:'Outage'});
  snapshot=await monthly();assert.equal(snapshot.confirmedLoss.months['2026-01'].unknownCount,1);assert.notEqual(snapshot.confirmedLoss.months['2026-01'].value,null,'unknown excluded from labeled known subtotal');assert.equal(zero.finding.estimatedLossKwh,0);
  const comments=(await lossRequest(f,thread(id))).comments,root=comments[0];assert.equal(root.body,'Manual initial comment');

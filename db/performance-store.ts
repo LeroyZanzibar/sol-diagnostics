@@ -80,6 +80,7 @@ export type PerformanceInputScope = {
 };
 export type PerformanceAnalysisProvenance = {
   version: 1;
+  siteTimezone?: {version:string;binding:string;timezone:string|null;status:string;source:string;reason:string};
   siteId: string;
   revision: number;
   revisionId: string;

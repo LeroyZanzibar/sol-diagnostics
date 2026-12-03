@@ -15,7 +15,7 @@ const noop=()=>{};
 export function fixture(t){
  const root=mkdtempSync(join(tmpdir(),'monthly-client-')),path=join(root,'shared.sqlite');
  let db=new LocalDatabase(path,resolve('drizzle')),performance=new PerformanceStoreManager(join(root,'performance'));
- db.sqlite.exec("INSERT INTO site_settings(id,name) VALUES ('review-site','Synthetic specification review')");
+ db.sqlite.exec("INSERT INTO site_settings(id,name,latitude,longitude) VALUES ('review-site','Synthetic specification review','5.6037','-0.1870')");
  let service=new MonthlyService({database:db,bucket:new LocalBucket(db,join(root,'objects')),performance});
  const f={root,get db(){return db},get service(){return service},async reopen(){await service.stop();performance.close();db.close();db=new LocalDatabase(path,resolve('drizzle'));performance=new PerformanceStoreManager(join(root,'performance'));service=new MonthlyService({database:db,bucket:new LocalBucket(db,join(root,'objects')),performance});}};
  t.after(async()=>{await service.stop();performance.close();db.close();});return f;

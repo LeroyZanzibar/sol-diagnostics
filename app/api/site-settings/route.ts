@@ -1,3 +1,5 @@
+import {readSiteTimezone,saveSiteTimezone} from "../../../selfhost/site-timezone.mjs";
+import {getDatabaseBinding} from "../../../db/binding";
 import { asc, eq } from "drizzle-orm";
 import { getDb } from "../../../db";
 import { siteSettings, telemetryImports } from "../../../db/schema";
@@ -65,7 +67,7 @@ export async function GET() {
     ]);
     const importedIds = new Set(importedSites.map(site => site.siteId));
     const performance = optionalPerformanceStoreManager();
-    return Response.json({ sites, sitesWithPerformanceData: sites.filter(site => importedIds.has(site.id) || performance?.hasData(site.id)).map(site => site.id) });
+    return Response.json({ sites:sites.map(site=>({...site,siteTimezone:readSiteTimezone(getDatabaseBinding(),site.id)})), sitesWithPerformanceData: sites.filter(site => importedIds.has(site.id) || performance?.hasData(site.id)).map(site => site.id) });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "Unable to load site settings" }, { status: 500 });
   }
@@ -81,7 +83,7 @@ export async function PUT(request: Request) {
     if(!existing)return Response.json({error:"This site is not available."},{status:404});
     await db.update(siteSettings).set({ name: record.name, address: record.address, city: record.city, state: record.state, zip: record.zip, country: record.country, latitude: record.latitude, longitude: record.longitude, ...(payload.expectedShading !== undefined ? { expectedShading: record.expectedShading } : {}), ...(payload.expectedSnow !== undefined ? { expectedSnow: record.expectedSnow } : {}), ...(payload.expectedProductionNotes !== undefined ? { expectedProductionNotes: record.expectedProductionNotes } : {}), updatedAt: record.updatedAt }).where(eq(siteSettings.id,record.id));
     const [saved] = await db.select().from(siteSettings).where(eq(siteSettings.id, record.id)).limit(1);
-    return Response.json({ site: saved });
+    return Response.json({ site: {...saved,siteTimezone:await saveSiteTimezone(getDatabaseBinding(),record.id)} });
   } catch (error) {
     return Response.json({ error: error instanceof Error ? error.message : "Unable to save site settings" }, { status: 500 });
   }
@@ -96,7 +98,7 @@ export async function POST(request:Request) {
     const record=recordFrom(payload,id);const error=validationError(record);if(error)return Response.json({error},{status:400});
     await db.insert(siteSettings).values(record);
     const [saved]=await db.select().from(siteSettings).where(eq(siteSettings.id,id)).limit(1);
-    return Response.json({site:saved},{status:201});
+    return Response.json({site:{...saved,siteTimezone:await saveSiteTimezone(getDatabaseBinding(),id)}},{status:201});
   } catch(error) {
     return Response.json({error:error instanceof Error?error.message:"Unable to add site"},{status:500});
   }

@@ -1,5 +1,6 @@
 import { depotCleanupInProgress } from "../../../db/depot-performance-cleanup";
 import { performanceAnalysisInput } from "../performance-data/analysis";
+import {readSiteTimezone} from "../../../selfhost/site-timezone.mjs";
 import { and, desc, eq, ne } from "drizzle-orm";
 import { getDb } from "../../../db";
 import { getBucketBinding, getDatabaseBinding } from "../../../db/binding";
@@ -25,7 +26,11 @@ export async function latestLegacyImport(siteId: string) {
 }
 export async function currentAnalysisInput(siteId: string, year = 2026) {
   if (await depotCleanupInProgress(getDatabaseBinding(),siteId)) return undefined;
-  return performanceAnalysisInput(siteId) || latestLegacyImport(siteId);
+  const canonical = performanceAnalysisInput(siteId) || await latestLegacyImport(siteId);
+  if (!canonical) return undefined;
+  const siteTimezone=readSiteTimezone(getDatabaseBinding(),siteId);
+  return {...canonical, timezone:siteTimezone.timezone || canonical.timezone,
+    validation:JSON.stringify({...JSON.parse(canonical.validation || "{}"),sourceTimezone:canonical.timezone,siteTimezone})};
 }
 export async function historyVersion(id:string,siteId:string) {
   return getDatabaseBinding().prepare("SELECT * FROM data_history_versions WHERE id = ? AND site_id = ?").bind(id,siteId).first<Version>();
