@@ -4,7 +4,7 @@ export type SiteTimezoneResolution = {
 };
 export function siteTimezoneFromReader(read: any,siteId:string): SiteTimezoneResolution;
 export function saveSiteTimezone(database: unknown,siteId:string): Promise<SiteTimezoneResolution>;
-export function resolvePostalTimezone(site:Record<string,unknown>,fetcher?:typeof fetch):Promise<SiteTimezoneResolution>;
+export function resolvePostalTimezone(site:Record<string,unknown>):Promise<SiteTimezoneResolution>;
 export const SITE_TIMEZONE_VERSION: string;
 export function locationBinding(site: Record<string, unknown>): string;
 export function resolveSiteTimezone(site: Record<string, unknown>): SiteTimezoneResolution;

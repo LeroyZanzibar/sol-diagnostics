@@ -22,6 +22,7 @@ const code=expected=>error=>error.code===expected;
 async function fixture(t){
  const root=mkdtempSync(join(tmpdir(),'sol-delete-')),filename=join(root,'shared.sqlite');
  const db=new LocalDatabase(filename,resolve('drizzle')),bucket=new LocalBucket(db,join(root,'objects'));
+ db.sqlite.exec("INSERT INTO site_settings(id,name) VALUES('site','Retained unresolved site')");
  const manager=new PerformanceStoreManager(join(root,'performance')),site=manager.site('site');
  t.after(()=>{manager.close();db.close();rmSync(root,{recursive:true,force:true});});
  const staged=await site.stage({source:'csv',fileName:'synthetic.csv',timezone:'UTC',intervalMinutes:60,modelRevision:'model',sourceTimestampConvention:'start'},[{timestamp:'2026-06-01T12:00:00.000Z',channel:{id:'energy',equipmentId:'meter',measurement:'Energy',unit:'kWh'},value:7}]);

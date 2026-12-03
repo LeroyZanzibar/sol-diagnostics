@@ -100,7 +100,7 @@ export function createVcomClient(options: {
   maxResponseBytes?: number;
   minSpacingMs?: number;
 }): VcomClient;
-export function discoverVcom(options: { client: VcomClient; systemKey: string; signal?: AbortSignal }): Promise<VcomDiscovery>;
+export function discoverVcom(options: { client: VcomClient; systemKey: string; signal?: AbortSignal; fallbackTimezone?: string }): Promise<VcomDiscovery>;
 export function vcomBranchMeterBindings(options: {
   discovery: VcomDiscovery;
   mappings: readonly VcomMapping[];

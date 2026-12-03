@@ -1,3 +1,4 @@
+import {performanceAnalysisModule} from './performance-analysis-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -9,7 +10,7 @@ import * as sqliteCore from 'drizzle-orm/sqlite-core';
 import {LocalDatabase,LocalBucket} from '../selfhost/storage.mjs';
 import {PerformanceStoreManager} from '../selfhost/performance-store.mjs';
 import {loadSource,modelCapacityBindings} from './source-module.mjs';
-import {analysisCsvFixture,performanceBindings} from './performance-analysis-fixture.mjs';
+import {analysisCsvFixture} from './performance-analysis-fixture.mjs';
 
 const time=loadSource('app/telemetry-time.ts');
 const bindings={...modelCapacityBindings(),...time,...loadSource('app/meter-mapping.ts'),
@@ -51,7 +52,7 @@ for(const {timezone,date,timestamp} of [
   const service=loadSource('app/api/performance-data/service.ts',[],{...time,...ingest,branchMeterSources,
    ...loadSource('db/depot-performance-cleanup.ts'),getDatabaseBinding:()=>db,getBucketBinding:()=>bucket,getPerformanceStoreManager:()=>manager});
   const store=manager.site('site');
-  const helpers=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store));
+  const helpers=performanceAnalysisModule(store);
   const route=loadSource('app/api/performance-summary/route.ts',['buildSummary','buildAnalysis'],{...bindings,...helpers,getBucketBinding:()=>bucket});
   const legacy=await route.buildSummary(record,fixture.equipment);
   assert.ok(legacy.snowDays.includes(date));

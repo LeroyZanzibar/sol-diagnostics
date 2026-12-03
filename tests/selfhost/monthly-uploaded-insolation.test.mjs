@@ -10,7 +10,7 @@ const channel={id:'uploaded-poa',equipmentId:'weather',measurement:'Irradiance',
 function fixture(t){
  const root=mkdtempSync(join(tmpdir(),'monthly-uploaded-'));let database,performance,service;
  const open=()=>{database=new LocalDatabase(join(root,'shared.sqlite'),resolve('drizzle'));performance=new PerformanceStoreManager(join(root,'performance'));service=new MonthlyService({database,bucket:new LocalBucket(database,join(root,'objects')),performance});};
- const close=async()=>{await service.stop();performance.close();database.close();};open();database.sqlite.exec("INSERT INTO site_settings(id,name) VALUES('site','Synthetic')");t.after(close);
+ const close=async()=>{await service.stop();performance.close();database.close();};open();database.sqlite.exec("INSERT INTO site_settings(id,name,latitude,longitude) VALUES('site','Synthetic','40.7','-74')");t.after(close);
  return {get database(){return database;},get performance(){return performance;},get service(){return service;},async reopen(){await close();open();},async commit(rows,source='csv',intervalMinutes=60){const s=performance.site('site'),p=await s.stage({source,fileName:'Synthetic upload',timezone:'America/New_York',intervalMinutes,modelRevision:'synthetic'},rows);return s.commit(p.stageId,{previewToken:p.previewToken,approveOverlap:true,modelRevision:'synthetic',actor:'synthetic'});}};
 }
 const row=(timestamp,value,c=channel)=>({timestamp,value,channel:c});

@@ -16,7 +16,7 @@ export async function GET(request:Request){try{
   if(!await isCompletedAnalysisRun(db,siteId,runId))throw new Error('Saved analysis not found.');
   return Response.json({next:cursor+1000<allKeys.length?cursor+1000:null,reviews,retrievedAt:new Date().toISOString()},{headers});
  }
- const {issue,eventKey,timezone,payload}=await reviewContext(siteId,runId,q.get('issueId')||'');
+ const {issue,eventKey,timezone,siteTimezone,payload}=await reviewContext(siteId,runId,q.get('issueId')||'');
  if(q.get('sharedEvidence')==='1'){
   const full=await savedAnalysis(siteId,runId);const source=full.analysis.issues.find((i:any)=>i.id===issue.id);
   if(!source||source.evidence?.rule!=='shared_site_reduction_v1')return Response.json({error:'Shared inverter evidence is unavailable.'},{status:404,headers});
@@ -30,7 +30,7 @@ export async function GET(request:Request){try{
  const assessed=await effectiveReviews(db,siteId,runId,payload,[eventKey]);if(assessed.length)review=assessed[0];
  if(!await isCompletedAnalysisRun(db,siteId,runId))throw new Error('Saved analysis not found.');
  const issueSummary={recurring:issue.isRecurring?{dates:issue.dates,activeMinutes:issue.activeMinutes,sequenceStatus:issue.sequenceStatus,occurrenceCount:issue.members.length}:undefined,hasSharedReduction:!!issue.hasSharedReduction||issue.evidence?.rule==='shared_site_reduction_v1',equipmentName:issue.equipmentName||issue.equipmentId,startDateTime:issue.startDateTime,endDateTime:issue.endDateTime,description:issue.description||'',actualEnergyKwh:issue.productionUnknown?null:issue.actualEnergyKwh,expectedEnergyKwh:issue.expectedUnknown?null:issue.expectedEnergyKwh,estimatedLossKwh:issue.lossUnknown?null:issue.estimatedLossKwh,lossUnknown:!!issue.lossUnknown,expectedUnknown:!!issue.expectedUnknown,productionUnknown:!!issue.productionUnknown,suspectedCause:issue.suspectedCause||'',causeExplanation:issue.causeExplanation||''};
- return Response.json({timezone,issueEndDateTime:issue.endDateTime,issueSummary,related:related.results.map((r:Record<string,unknown>)=>({...r,state:JSON.parse(String(r.state))})),eventKey,review,needsReview:review.needsReview,audit:audit.results.slice(0,20),next:audit.results.length>20?audit.results[19].version:null},{headers});
+ return Response.json({timezone,siteTimezone,issueEndDateTime:issue.endDateTime,issueSummary,related:related.results.map((r:Record<string,unknown>)=>({...r,state:JSON.parse(String(r.state))})),eventKey,review,needsReview:review.needsReview,audit:audit.results.slice(0,20),next:audit.results.length>20?audit.results[19].version:null},{headers});
 }catch(e){return Response.json({error:e instanceof Error?e.message:'Unable to load review.'},{status:404,headers});}}
 
 export async function POST(request:Request){try{

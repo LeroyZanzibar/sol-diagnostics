@@ -1,3 +1,4 @@
+import {performanceAnalysisModule} from './performance-analysis-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {reviewDatabase} from './analysis-deletion-fixture.mjs';
@@ -5,12 +6,12 @@ import {loadSource as sourceModule} from './source-module.mjs';
 const availability={...sourceModule('app/api/analysis-history/availability.ts',[],{Error}),...sourceModule('app/issue-visibility.ts'),...sourceModule('app/data-freshness.ts')};
 const loadSource=(path,names=[],bindings={})=>sourceModule(path,names,{Error,TypeError,...availability,...(bindings.savedAnalysis?{reviewedAnalysisBaseline:bindings.savedAnalysis}:{}),...bindings});
 import * as XLSX from 'xlsx';
-import { versionedStore, performanceBindings } from './performance-analysis-fixture.mjs';
+import { versionedStore } from './performance-analysis-fixture.mjs';
 
 test('history pages tied completion timestamps deterministically and reports published/current-data separately without result reads',async()=>{
   const db=database(), timestamp='2026-06-01T12:00:00.000Z';
   const store=versionedStore([{timestamp,channel:{id:'energy',equipmentId:'meter',measurement:'Energy',unit:'kWh'},value:10}]);
-  const data=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store));
+  const data=performanceAnalysisModule(store);
   const insert=db.sqlite.prepare("INSERT INTO analysis_runs (id,site_id,import_id,parser_version,model_revision,status,issue_count,analysis_object_key,completed_at) VALUES (?,?,'input',28,'model','completed',1,?,?)");
   for(let i=0;i<63;i++){
     const id=`run-${String(i).padStart(3,'0')}`;insert.run(id,'site',`analysis/${id}/result.json`,timestamp);
@@ -67,7 +68,8 @@ test('large review lists page through all findings with bounded database reads',
 test('review endpoint uses the retained event end and timezone and preserves saved manual resolution timestamps',async()=>{
  const db=database(['run']),original={...issue,eventKey:'event',evidenceSignature:'sig',timezone:'America/New_York',endDateTime:'2026-06-08T17:23:45.123Z'};
  const savedAnalysis=async()=>({timeZone:'UTC',analysis:{issues:[original]}});
- const service=loadSource('app/api/issue-reviews/service.ts',[],{...review,savedAnalysis});
+ db.sqlite.exec("INSERT INTO site_settings(id,name) VALUES('site','Retained location unresolved')");
+ const service=loadSource('app/api/issue-reviews/service.ts',[],{...review,savedAnalysis,getDatabaseBinding:()=>db});
  const api=loadSource('app/api/issue-reviews/route.ts',[],{...service,...review,savedAnalysis,getDatabaseBinding:()=>db});
  const url='https://test/api/issue-reviews?siteId=site&runId=run&issueId=finding';
  let result=await (await api.GET(new Request(url))).json();

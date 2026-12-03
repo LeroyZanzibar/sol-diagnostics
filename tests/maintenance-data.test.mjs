@@ -1,3 +1,4 @@
+import {calendarBindings} from './site-calendar-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
@@ -19,7 +20,7 @@ function fixture(){
   const stmt=(sql,values=[])=>({bind(...args){return stmt(sql,args)},async first(){return sqlite.prepare(sql).get(...values)||null},async all(){return {results:sqlite.prepare(sql).all(...values)}},async run(){return {meta:{changes:Number(sqlite.prepare(sql).run(...values).changes)}}}});
   const db={prepare:stmt,async batch(statements){sqlite.exec('BEGIN');try{const results=[];for(const s of statements)results.push(await s.run());sqlite.exec('COMMIT');return results;}catch(error){sqlite.exec('ROLLBACK');throw error;}}};
   const service=loadSource('app/api/maintenance-data/service.ts',[],{...calendar,getDatabaseBinding:()=>db});
-  const route=loadSource('app/api/maintenance-data/route.ts',[],{...calendar,...service,getDatabaseBinding:()=>db});
+  const route=loadSource('app/api/maintenance-data/route.ts',[],{...calendar,...service,...calendarBindings,getDatabaseBinding:()=>db});
   return {db,sqlite,service,route};
 }
 test('calendar dates are stable across timezone changes and reject rollover dates',()=>{

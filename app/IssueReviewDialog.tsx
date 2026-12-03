@@ -14,6 +14,7 @@ export default function IssueReviewDialog({siteId,runId,issueId,name,onClose,onS
  const [timezone,setTimezone]=useState('UTC'),[issueEnd,setIssueEnd]=useState(''),[resolvedLocal,setResolvedLocal]=useState(''),[legacyClassification,setLegacyClassification]=useState('');
  const [summary,setSummary]=useState<EvidenceSummary|null>(null),[dismissReason,setDismissReason]=useState(''),[resolutionReason,setResolutionReason]=useState('');
  const dismissControl=useRef<HTMLSelectElement>(null);
+ const [calendarNotice,setCalendarNotice]=useState('');
  const energy=(value:number|null|undefined)=>value==null?'Unknown':`${value.toLocaleString(undefined,{maximumFractionDigits:2})} kWh`;
  const local=(value:string)=>resolutionLocalTime(value,timezone).replace('T',' ');
  const dialog=useRef<HTMLDivElement>(null),close=useRef<HTMLButtonElement>(null);
@@ -25,6 +26,7 @@ export default function IssueReviewDialog({siteId,runId,issueId,name,onClose,onS
   fetch(url,{signal:c.signal}).then(async r=>{
    const d=await r.json();if(!r.ok)throw new Error(d.error);if(c.signal.aborted)return;
    const zone=reviewTimezone(d.timezone),saved=d.review.state as ReviewState;
+   setCalendarNotice(d.siteTimezone?.status==='unresolved'?`${d.siteTimezone.reason} Retained review shown in ${d.timezone||'UTC timestamp reference'}; this is not a resolved site calendar.`:'');
    const legacy=operationalCauses.includes(saved.classification as typeof operationalCauses[number])?'':saved.classification;
    const dismissal=saved.dismissalReason||(d.audit||[]).find((a:Audit)=>JSON.parse(a.state).status==='Dismissed'&&a.note)?.note||'';
    setReview(d.review);setState({...saved,dismissalReason:dismissal,classification:legacy&&!readOnly?'Unknown':saved.classification});
@@ -72,6 +74,7 @@ export default function IssueReviewDialog({siteId,runId,issueId,name,onClose,onS
   <div className="review-dialog" role="dialog" aria-modal="true" aria-labelledby="review-title" ref={dialog}>
    <header><div><p className="eyebrow">ANALYST REVIEW</p><h2 id="review-title">{name}</h2></div><button ref={close} className="secondary-btn" disabled={busy} onClick={onClose}>Close</button></header>
    {!state&&!error&&<p role="status">Loading review…</p>}
+   {calendarNotice&&<p className="review-notice">{calendarNotice}</p>}
    {readOnly&&<p className="review-notice">This is a saved analysis. Review history is current; select the published current analysis in Manage Analyses to make a new review.</p>}
    {changed&&<div className="review-notice"><strong>Reassessment needed</strong><ul>{(review?.assessment?.changes||['Evidence changed since the last review.']).map((message,i)=><li key={i}>{message}</li>)}</ul><p>Earlier decisions and notes are retained. Saving applies your assessment to this version.</p></div>}
    {review?.assessment?.retained&&<p className="review-notice">Small numerical changes only. Your previous decision remains effective; no new review is required.</p>}

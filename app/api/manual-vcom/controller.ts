@@ -1,3 +1,4 @@
+import {resolveSiteTimezone} from '../../../selfhost/site-timezone.mjs';
 import { getManualVcomRuntime, type VcomNativeJob, type VcomWindowReference } from '../../../db/manual-vcom';
 import { getBucketBinding } from '../../../db/binding';
 import type { VcomAction, VcomManualJob, VcomSettingsPublic, VcomWorkspace } from '../../manual-vcom-types';
@@ -65,7 +66,7 @@ export async function mutateManualVcom(payload:Record<string,unknown>,actor:stri
   }else if(action.action==='discover'){
     const saved=store.cas(siteId,generation(action.expectedGeneration));
     if(!saved.systemKey)throw new PerformanceValidationError('Save an exact system key first.');
-    const discovery=await discoverVcom({client:createVcomClient({auth:store.credentials(siteId)}),systemKey:saved.systemKey});
+    const discovery=await discoverVcom({client:createVcomClient({auth:store.credentials(siteId)}),systemKey:saved.systemKey,fallbackTimezone:resolveSiteTimezone(context.site||{}).timezone||undefined});
     store.saveDiscovery(siteId,saved.generation,discovery);
   }else if(action.action==='mappings'){
     const saved=store.cas(siteId,generation(action.expectedGeneration));

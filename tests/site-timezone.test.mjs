@@ -24,13 +24,15 @@ test('analysis model identity includes postal binding and resolved calendar, not
  assert.equal(original,await arrayModelRevision([],site,calendar));
 });
 const presentation=loadSource('app/site-local-presentation.ts',[],time);
-test('postal lookup requires all places to agree; coordinates win without network',async()=>{
+test('postal centroids never authorize a calendar; precise saved coordinates win without network',async()=>{
  const site={country:'US',zip:'97301',latitude:'',longitude:''};
- const response=places=>async()=>Response.json({places});
- assert.equal((await resolvePostalTimezone(site,response([{latitude:'44.94',longitude:'-123.03'}]))).timezone,'America/Los_Angeles');
+ let calls=0;
+ const response=places=>async()=>{calls++;return Response.json({places});};
+ assert.equal((await resolvePostalTimezone(site,response([{latitude:'44.94',longitude:'-123.03'}]))).status,'unresolved');
+ assert.equal((await resolvePostalTimezone(site,response([{latitude:'44.94',longitude:'-123.03'},{latitude:'44.95',longitude:'-123.04'}]))).timezone,null);
  assert.equal((await resolvePostalTimezone(site,response([{latitude:'44.94',longitude:'-123.03'},{latitude:'40.7',longitude:'-74'}]))).status,'unresolved');
- assert.equal((await resolvePostalTimezone(site,response([{latitude:'',longitude:''}]))).status,'unresolved');
- assert.equal((await resolvePostalTimezone({...site,latitude:'35.68',longitude:'139.69'},()=>{throw Error('no network allowed')})).timezone,'Asia/Tokyo');
+ assert.equal((await resolvePostalTimezone({...site,latitude:'35.68',longitude:'139.69'},response([]))).timezone,'Asia/Tokyo');
+ assert.equal(calls,0,'postal location is neither fetched nor guessed');
 });
 test('month boundaries use real DST elapsed time and local midnight',()=>{
  for(const [month,start,end] of [['2026-03','2026-03-01T08:00:00Z','2026-04-01T07:00:00Z'],['2026-11','2026-11-01T07:00:00Z','2026-12-01T08:00:00Z']]){

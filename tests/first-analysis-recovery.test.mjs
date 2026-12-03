@@ -16,6 +16,8 @@ import * as XLSX from 'xlsx';
 import { LocalDatabase, LocalBucket } from '../selfhost/storage.mjs';
 import { PerformanceStoreManager } from '../selfhost/performance-store.mjs';
 import { loadSource, modelCapacityBindings } from './source-module.mjs';
+import {calendarInput,syntheticLocation} from './site-calendar-fixture.mjs';
+import {performanceAnalysisModule} from './performance-analysis-fixture.mjs';
 import { versionedStore, performanceBindings } from './performance-analysis-fixture.mjs';
 
 // Reuse the existing real-storage and actual-component harnesses without
@@ -35,7 +37,7 @@ function fixtureExports(path, names, bindings) {
 }
 const { canonicalFixture, finish } = fixtureExports('tests/analysis-jobs.test.mjs', ['canonicalFixture', 'finish'], {
   DatabaseSync, readFileSync, readdirSync, mkdtempSync, rmSync, join, tmpdir, drizzle, eq, desc, sql, sqliteCore,
-  LocalDatabase, LocalBucket, PerformanceStoreManager, loadSource, modelCapacityBindings, versionedStore, performanceBindings, process,
+  LocalDatabase, LocalBucket, PerformanceStoreManager, loadSource, modelCapacityBindings, versionedStore, performanceBindings, performanceAnalysisModule, calendarInput, syntheticLocation, process,
 });
 const { home, button, html, nodes } = fixtureExports('tests/performance-data-ui.test.mjs', ['home', 'button', 'html', 'nodes'], {
   readFileSync, ts, React, renderToStaticMarkup, XLSX, loadSource,

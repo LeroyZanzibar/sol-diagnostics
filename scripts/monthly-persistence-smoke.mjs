@@ -130,18 +130,18 @@ function captureCalculated(actual, expected, phase) {
   return freeze(detached(monthly));
 }
 
-function telemetryFor(dataset, weather, corrected) {
+function telemetryFor(dataset, weather, corrected, siteCalendar) {
   const metric = value => ({value, coveredMilliseconds: 7200000, partialIntervals: 0,
     unknownQualityIntervals: 0, negativeIntervals: 0, state: 'partial'});
-  return {state: 'current', sourceRevision: dataset.revision, revisionId: dataset.revisionId, timezone: 'UTC',
-    selectionKey: '["uploaded-interval-poa",1,null]', selectedChannelId: weather.id, selectionRequired: false, candidates: [{...weather,channelIds:[weather.id]}],
+  return {state: 'current', sourceRevision: dataset.revision, revisionId: dataset.revisionId, timezone: 'America/New_York',
+    selectionKey: JSON.stringify(['uploaded-interval-poa',1,null,JSON.stringify([siteCalendar.binding,siteCalendar.timezone])]), selectedChannelId: weather.id, selectionRequired: false, candidates: [{...weather,channelIds:[weather.id]}],
     poa:{state:'selected',selectedSourceId:weather.id,candidates:[],reason:null},
     expectedChannelId: '["@site","Expected Production","forecast"]', expectedUnavailableReason: null,
     months: {'2026-01': {
       expected: metric({n: corrected ? '339' : '291', d: '8'}),
       insolation: {...metric({n:'1',d:'2'}),source:`Uploaded POA interval energy: ${weather.equipmentId} (Irradiance)`,poaIntervals:2,excludedIntervals:0,unavailableIntervals:0,reason:'Uploaded insolation subtotal has partial monthly coverage.'},
       expectedMilliseconds: 2678400000,
-    }}, calculationVersion: 4,retryablePoa:false};
+    }}, calculationVersion: 5,retryablePoa:false};
 }
 
 /** Read-only verification against a detached, JSON-serializable expectation. */
@@ -299,7 +299,7 @@ export async function runMonthlyPersistenceSmoke({api, request}) {
     receipts.push({...staged, status: 'committed', result: committed.result});
     const previous = monthly;
     monthly = captureCalculated(await api(pathFor(siteId)),
-      {...modeled, telemetry: telemetryFor(committed.dataset, weather, corrected)}, corrected ? 'corrected' : 'seed');
+      {...modeled, telemetry: telemetryFor(committed.dataset, weather, corrected, site.siteTimezone)}, corrected ? 'corrected' : 'seed');
     if (corrected) {
       for (const month of Object.keys(monthly.calculated)) {
         for (const field of calculatedFields) {

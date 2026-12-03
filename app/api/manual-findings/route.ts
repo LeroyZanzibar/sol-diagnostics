@@ -1,4 +1,5 @@
 import {findingStore,manualTimezone,readManualFindings} from './service';
+import {readSiteTimezone} from '../../../selfhost/site-timezone.mjs';
 import {inspectTelemetryTimestamp} from '../../telemetry-time';
 import {getDatabaseBinding} from '../../../db/binding';
 export const dynamic='force-dynamic';
@@ -7,7 +8,8 @@ export async function GET(request:Request){try{
  const siteId=new URL(request.url).searchParams.get('siteId')||'';
  findingStore().listManual(siteId); // Validate exact site even when there are no records.
  const equipment=await getDatabaseBinding().prepare('SELECT id,name,type FROM equipment_assets WHERE site_id=? ORDER BY name,id').bind(siteId).all();
- return respond({issues:readManualFindings(siteId),timezone:manualTimezone(siteId),equipment:equipment.results});
+ const siteTimezone=readSiteTimezone(getDatabaseBinding(),siteId);
+ return respond({issues:readManualFindings(siteId),timezone:siteTimezone.timezone,siteTimezone,equipment:equipment.results});
 }catch(error){return respond({error:error instanceof Error?error.message:'Unable to load manual findings.'},400);}}
 export async function POST(request:Request){try{
  const text=await request.text();if(text.length>32000)throw Error('Finding request is too large.');

@@ -11,9 +11,9 @@ export default function ManualFindingDialog({siteId,siteName,issue,onClose,onSav
  const [loss,setLoss]=useState(issue?.estimatedLossKwh==null?'':String(issue.estimatedLossKwh)),[comment,setComment]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const dialog=useRef<HTMLDivElement>(null),close=useRef<HTMLButtonElement>(null),pending=useRef(false),retry=useRef<{payload:string;requestId:string}|null>(null);
  useEffect(()=>{const controller=new AbortController(),previous=document.activeElement as HTMLElement,overflow=document.body.style.overflow;document.body.style.overflow='hidden';close.current?.focus();
-  fetch(`/api/manual-findings?siteId=${encodeURIComponent(siteId)}`,{signal:controller.signal}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error);if(!controller.signal.aborted){setEquipment(d.equipment);setTimezone(d.timezone);setLoaded(true);}}).catch(e=>{if(!controller.signal.aborted)setError(e.message);});
+  fetch(`/api/manual-findings?siteId=${encodeURIComponent(siteId)}`,{signal:controller.signal}).then(async r=>{const d=await r.json();if(!r.ok)throw Error(d.error);if(!controller.signal.aborted){setEquipment(d.equipment);if(!d.timezone){setError(d.siteTimezone?.reason||'Save exact site coordinates before editing dates. Retained findings and comments remain available.');return;}setTimezone(d.timezone);if(issue){setStart(resolutionLocalTime(issue.startDateTime,d.timezone));setEnd(resolutionLocalTime(issue.endDateTime,d.timezone));}setLoaded(true);}}).catch(e=>{if(!controller.signal.aborted)setError(e.message);});
   return()=>{controller.abort();document.body.style.overflow=overflow;previous?.focus();};
- },[siteId]);
+ },[siteId,issue]);
  const starts=resolutionTimeOptions(start,timezone),ends=resolutionTimeOptions(end,timezone);
  const selected=(options:{timestamp:string}[],choice:string)=>options.length===1?options[0].timestamp:options.find(x=>x.timestamp===choice)?.timestamp;
  async function save(){

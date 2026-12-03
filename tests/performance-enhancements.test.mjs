@@ -35,7 +35,7 @@ test("analysis regression covers gaps, outages, attribution and imported weather
   }
 });
 
-async function storedApi(parserVersion = 29) {
+async function storedApi(parserVersion = 31) {
   const { summary, equipment } = makeAnalysisFixture(20, 3);
   const revision = await analysis.arrayModelRevision(equipment);
   const record = { id: "import-1", siteId: "site-1", createdAt: "2026-01-01", timezone: "UTC", validation: "{}" };
@@ -178,7 +178,7 @@ test("threshold, import, model and source changes invalidate conditional results
   api.record.id = "import-1";
   api.equipment[1].acRatedCapacityKw = "110";
   const changedModel=await api.request("",tag);assert.equal(changedModel.status,200);
-  assert.equal((await changedModel.json()).methodology.calculationVersion,29);
+  assert.equal((await changedModel.json()).methodology.calculationVersion,31);
   api.equipment[1].acRatedCapacityKw = "100";
   api.objects.get("analysis/site-1/current.json").etag = "full-2";
   api.reads.length = 0;

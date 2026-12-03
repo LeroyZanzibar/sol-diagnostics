@@ -18,7 +18,7 @@ test('native combined save/read/reopen: unpaid-only edit changes seven exact met
  function open(){db=new LocalDatabase(path,resolve('drizzle'));manager=new PerformanceStoreManager(join(root,'performance'));bucket=new LocalBucket(db,join(root,'objects'));service=new MonthlyService({database:db,bucket,performance:manager});}
  async function close(){await service.stop();manager.close();db.close();}
  open();t.after(close);
- db.sqlite.exec("INSERT INTO site_settings(id,name) VALUES ('site','Synthetic combined'),('other','Synthetic control')");
+ db.sqlite.exec("INSERT INTO site_settings(id,name,latitude,longitude) VALUES ('site','Synthetic combined','5.6037','-0.1870'),('other','Synthetic control','5.6037','-0.1870')");
  const insert=db.sqlite.prepare('INSERT INTO equipment_assets(id,site_id,type,name,external_id,parent_id,module_rated_capacity_w,quantity) VALUES(?,?,?,?,?,?,?,?)');
  for(const [id,type,parent,watts,quantity] of [['meter','revenue_meter',null,'',1],['inverter','inverter','meter','',1],['modules','module_group','inverter','400',300]])insert.run(id,'site',type,id,id,parent,watts,quantity);
  const config={...emptyConfiguration(),operationsStart:'2026-01-01',degradation:'0'};config.baselines[1]={production:'12000',revenue:'1000',insolation:'150'};

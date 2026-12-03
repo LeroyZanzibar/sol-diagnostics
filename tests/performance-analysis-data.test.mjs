@@ -1,3 +1,4 @@
+import {performanceAnalysisModule} from './performance-analysis-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { versionedStore, performanceBindings as bindings, analysisCsvFixture } from './performance-analysis-fixture.mjs';
@@ -38,7 +39,7 @@ const assets = [
 ];
 const reading = (equipmentId, measurement, value, timestamp = start, unit = measurement === 'Active power' ? 'kW' : /irradiance/.test(measurement) ? 'W/m2' : measurement === 'Energy' || measurement === 'Expected Production' ? 'kWh' : '') => ({timestamp, channel:{id:JSON.stringify([equipmentId,measurement]),equipmentId,measurement,unit},value});
 
-const helpers = store => loadSource('app/api/performance-data/analysis.ts',[],bindings(store));
+const helpers = store => performanceAnalysisModule(store);
 function engine(store, csv = '') {
   const time=loadSource('app/telemetry-time.ts');
   return loadSource('app/api/performance-summary/route.ts',['buildSummary','buildAnalysis'],{

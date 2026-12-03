@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 const {find} = createRequire(import.meta.url)('geo-tz/all');
 
 /** Offline comprehensive timezone-boundary-builder polygons; never browser time or longitude offsets. */
-export const SITE_TIMEZONE_VERSION = 'site-local-v1:geo-tz-8.1.11-all';
+export const SITE_TIMEZONE_VERSION = 'site-local-v2:exact-coordinates:geo-tz-8.1.11-all';
 export function locationBinding(site) {
   return createHash('sha256').update(JSON.stringify([SITE_TIMEZONE_VERSION,
     site.latitude ?? '', site.longitude ?? '', site.country ?? '', site.zip ?? ''])).digest('hex');
@@ -34,24 +34,11 @@ export function requireResolvedTimezone(resolution) {
 }
 /** The derived cache is bound to exact saved location and resolver version.
  * It never changes source timezone, canonical readings, analysis or review history. */
-/** Resolve postal-only settings using every returned place, never a first-place guess.
- * This is performed only on an explicit location save, not by analysis or workers. */
-export async function resolvePostalTimezone(site, fetcher=fetch) {
-  const unresolved=resolveSiteTimezone(site);
-  if(unresolved.status==='resolved'||String(site.latitude??'').trim()||String(site.longitude??'').trim())return unresolved;
-  const country=String(site.country??'').toUpperCase(),zip=String(site.zip??'').trim();
-  if(!/^[A-Z]{2}$/.test(country)||!zip)return unresolved;
-  try {
-    const response=await fetcher(`https://api.zippopotam.us/${encodeURIComponent(country.toLowerCase())}/${encodeURIComponent(zip)}`,{signal:AbortSignal.timeout(5000)});
-    if(!response.ok)return unresolved;
-    const data=await response.json();
-    if(!Array.isArray(data.places)||!data.places.length||data.places.length>100)return unresolved;
-    const places=data.places.map(p=>({latitude:p.latitude,longitude:p.longitude}));
-    const resolved=places.map(p=>resolveSiteTimezone({...site,...p}));
-    if(resolved.some(r=>r.status!=='resolved')||new Set(resolved.map(r=>r.timezone)).size!==1)
-      return {...unresolved,reason:'Postal code spans unresolved or different timezones. Save exact site coordinates; no timezone was selected.'};
-    return {...unresolved,status:'resolved',timezone:resolved[0].timezone,source:'postal-code',provider:'zippopotam.us',places,reason:''};
-  } catch { return {...unresolved,reason:'Postal timezone lookup unavailable. Save exact site coordinates or retry saving the location.'}; }
+/** A postal-place centroid does not establish the timezone of an entire postal
+ * area. Until an ambiguity-aware postal polygon source is available, only saved
+ * precise coordinates authorize a calendar. Never persist a centroid as a site. */
+export async function resolvePostalTimezone(site) {
+  return resolveSiteTimezone(site);
 }
 export function siteTimezoneFromReader(read,siteId) {
   const site=read.first('SELECT latitude,longitude,country,zip FROM site_settings WHERE id=?',siteId);

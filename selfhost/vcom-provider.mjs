@@ -329,7 +329,7 @@ function verifyDiscovery(discovery) {
   if (!ids.has('simulation:expected') || !ids.has('irradiance:combined')) fail('The complete simulation and combined irradiance bundle is required.');
   for (const source of discovery.sources.filter(s => s.kind.startsWith('meter-'))) { const other = source.kind === 'meter-export' ? 'M_E_INT_IMP' : 'M_E_INT_EXP'; if (!ids.has(`meter:${source.deviceId}:${other}`) || excluded.has(source.deviceId)) fail('Each eligible meter requires separate export and import sources.'); }
 }
-export async function discoverVcom({ client, systemKey, signal }) {
+export async function discoverVcom({ client, systemKey, signal, fallbackTimezone }) {
   identifier(systemKey);
   if (!client || typeof client.get !== 'function') fail('A VCOM client is required.');
   const base = `/systems/${systemKey}`; let discoveredAt;
@@ -340,7 +340,9 @@ export async function discoverVcom({ client, systemKey, signal }) {
   }
   const detail = await get(base, false);
   if (own(detail, 'key') && detail.key !== systemKey) fail('VCOM returned a different system identity.');
-  const systemName = displayName(detail.name, 'system name'), timezone = detail.timezone?.name; formatter(timezone);
+  // Preserve the provider's IANA identifier. Only absent metadata may fall back
+  // to an independently resolved saved site location; invalid metadata is an error.
+  const systemName = displayName(detail.name, 'system name'), timezone = detail.timezone?.name ?? fallbackTimezone; formatter(timezone);
   async function inventory(family) {
     const list = await get(`${base}/${family}`, true); schema(list.length <= LIMITS.sources);
     const ids = new Set();

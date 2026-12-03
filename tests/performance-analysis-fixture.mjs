@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { loadSource, modelCapacityBindings } from './source-module.mjs';
+import {calendarInput,calendarBindings,unitCalendar} from './site-calendar-fixture.mjs';
 const time = loadSource('app/telemetry-time.ts');
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -24,7 +25,13 @@ export function versionedStore(initial, timezone = 'UTC') {
   return store;
 }
 const csvBindings = loadSource('app/telemetry-csv.ts',[],time);
-export const performanceBindings = store => ({...time,...csvBindings,optionalPerformanceStoreManager:()=>store ? {site:id=>{assert.equal(id,'site');return store;}} : undefined,getPerformanceStoreManager:()=>({site:()=>store})});
+export const performanceBindings = store => ({...time,...csvBindings,...calendarBindings,readSiteTimezone:()=>unitCalendar(store?.describe().timezone),optionalPerformanceStoreManager:()=>store ? {site:id=>{assert.equal(id,'site');return store;}} : undefined,getPerformanceStoreManager:()=>({site:()=>store})});
+// Unit pipelines enter below currentAnalysisInput. Supply its explicit synthetic
+// site calendar so fingerprint tests cover current provenance, not legacy runs.
+export function performanceAnalysisModule(store){
+ const api=loadSource('app/api/performance-data/analysis.ts',[],performanceBindings(store));
+ return {...api,performanceAnalysisInput:(...args)=>calendarInput(api.performanceAnalysisInput(...args))};
+}
 
 // Exercise the production CSV normalizer, summary parser and detector with the
 // same synthetic source, rather than assembling a parallel summary algorithm.

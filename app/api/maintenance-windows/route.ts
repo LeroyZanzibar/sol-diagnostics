@@ -1,24 +1,23 @@
 import {getDatabaseBinding} from '../../../db/binding';
 import {expandMaintenanceEquipment,type MaintenanceState} from '../../review-groups';
-import {activeHistory} from '../data-history/service';
-import {isValidTimezone} from '../../telemetry-time';
+import {readSiteTimezone,requireResolvedTimezone} from '../../../selfhost/site-timezone.mjs';
 const actor=(request:Request)=>request.headers.get('oai-authenticated-user-email')||request.headers.get('oai-authenticated-user-id')||'Site service / local preview';
 async function context(siteId:string){
  const db=getDatabaseBinding();
  if(!siteId||!await db.prepare('SELECT id FROM site_settings WHERE id=?').bind(siteId).first())throw new Error('Choose an available site.');
  const equipment=await db.prepare('SELECT id,name,type,parent_id AS parentId FROM equipment_assets WHERE site_id=? ORDER BY position,name').bind(siteId).all();
- const latest=await db.prepare('SELECT timezone FROM telemetry_imports WHERE site_id=? ORDER BY created_at DESC LIMIT 1').bind(siteId).first<{timezone:string}>();
- const history=await activeHistory(siteId,2026),zone=history?.timezone||latest?.timezone;
- return {db,equipment:equipment.results as any[],timezone:zone&&isValidTimezone(zone)?zone:'UTC'};
+ const siteTimezone=readSiteTimezone(db,siteId);
+ return {db,equipment:equipment.results as any[],timezone:siteTimezone.timezone||'',siteTimezone};
 }
 export async function GET(request:Request){try{
- const q=new URL(request.url).searchParams,siteId=q.get('siteId')||'',{db,equipment,timezone}=await context(siteId);
+ const q=new URL(request.url).searchParams,siteId=q.get('siteId')||'',{db,equipment,timezone,siteTimezone}=await context(siteId);
  const rows=await db.prepare('SELECT id,version,state,updated_at FROM maintenance_windows WHERE site_id=? ORDER BY start_at DESC').bind(siteId).all();
  let audit:any[]=[];if(q.get('id')){const result=await db.prepare('SELECT version,state,actor,created_at FROM maintenance_window_changes WHERE site_id=? AND window_id=? ORDER BY version DESC LIMIT 30').bind(siteId,q.get('id')).all();audit=result.results;}
- return Response.json({windows:rows.results.map((r:any)=>({id:r.id,version:r.version,state:JSON.parse(r.state),updatedAt:r.updated_at})),equipment,timezone,audit,retrievedAt:new Date().toISOString()},{headers:{'Cache-Control':'private, no-store'}});
+ return Response.json({windows:rows.results.map((r:any)=>({id:r.id,version:r.version,state:JSON.parse(r.state),updatedAt:r.updated_at})),equipment,timezone,siteTimezone,audit,retrievedAt:new Date().toISOString()},{headers:{'Cache-Control':'private, no-store'}});
 }catch(e){return Response.json({error:e instanceof Error?e.message:'Unable to load maintenance windows.'},{status:400});}}
 export async function POST(request:Request){try{
- const p=await request.json(),{db,equipment,timezone}=await context(p.siteId),input=p.state;
+ const p=await request.json(),{db,equipment,siteTimezone}=await context(p.siteId),input=p.state;
+ const timezone=requireResolvedTimezone(siteTimezone);
  if(typeof p.id!=='string'||!/^[\w-]{16,100}$/.test(p.id)||!Number.isInteger(p.baseVersion)||p.baseVersion<0||typeof p.changeId!=='string'||!/^[\w-]{16,100}$/.test(p.changeId))throw new Error('Invalid window or revision.');
  const existing=await db.prepare('SELECT version,state FROM maintenance_windows WHERE id=? AND site_id=?').bind(p.id,p.siteId).first<{version:number;state:string}>();
  if(existing&&JSON.parse(existing.state).changeId===p.changeId)return Response.json({saved:true});

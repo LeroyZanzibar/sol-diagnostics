@@ -1,8 +1,17 @@
-import {readSiteTimezone,requireResolvedTimezone} from "../../../selfhost/site-timezone.mjs";
+import {readSiteTimezone} from "../../../selfhost/site-timezone.mjs";
 import { getDatabaseBinding, type SynchronousDatabaseWriter } from "../../../db/binding";
 import { savedAnalysis, reviewedAnalysisBaseline } from "../analysis-history/service";
 import { blankReview, validateReview, assessReviewEvidence, type ReviewState, type IssueReview } from "../../issue-review";
-export async function reviewContext(siteId:string,runId:string,issueId:string){const p=await savedAnalysis(siteId,runId,true);const issue=[...p.analysis.issues,...(p.analysis.recurringIssues||[])].find((i:Record<string,any>)=>i.id===issueId);if(!issue)throw new Error("Issue not found in this saved analysis.");return {issue,eventKey:issue.eventKey as string,timezone:requireResolvedTimezone(readSiteTimezone(getDatabaseBinding(),siteId)),payload:p};}
+export async function reviewContext(siteId:string,runId:string,issueId:string){
+ const p=await savedAnalysis(siteId,runId,true);
+ const issue=[...p.analysis.issues,...(p.analysis.recurringIssues||[])].find((i:Record<string,any>)=>i.id===issueId);
+ if(!issue)throw new Error("Issue not found in this saved analysis.");
+ const siteTimezone=readSiteTimezone(getDatabaseBinding(),siteId);
+ // Reading a retained decision must not depend on today's location being known.
+ // This fallback is the recorded calculation calendar, never a guessed site zone.
+ const timezone=siteTimezone.timezone||issue.timezone||p.timeZone||p.methodology?.timezone||p.summary?.timezone||'';
+ return {issue,eventKey:issue.eventKey as string,timezone,siteTimezone,payload:p};
+}
 
 type ReviewRecord=IssueReview & {eventKey:string;runId:string};
 export async function assessReviews(siteId:string,runId:string,payload:Record<string,any>,records:ReviewRecord[]){

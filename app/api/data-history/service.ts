@@ -30,7 +30,7 @@ export async function currentAnalysisInput(siteId: string, year = 2026) {
   if (!canonical) return undefined;
   const siteTimezone=readSiteTimezone(getDatabaseBinding(),siteId);
   return {...canonical, timezone:siteTimezone.timezone || canonical.timezone,
-    validation:JSON.stringify({...JSON.parse(canonical.validation),sourceTimezone:canonical.timezone,siteTimezone})};
+    validation:JSON.stringify({...JSON.parse(canonical.validation || "{}"),sourceTimezone:canonical.timezone,siteTimezone})};
 }
 export async function historyVersion(id:string,siteId:string) {
   return getDatabaseBinding().prepare("SELECT * FROM data_history_versions WHERE id = ? AND site_id = ?").bind(id,siteId).first<Version>();

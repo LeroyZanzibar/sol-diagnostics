@@ -16,7 +16,7 @@ async function commit(store,readings,source='csv'){
 }
 test('real immutable imports → monthly refresh, historical correction, owner, restart, source ambiguity and isolation',async()=>{
  const root=mkdtempSync(join(tmpdir(),'sol-monthly-rollup-'));let db=new LocalDatabase(join(root,'shared.sqlite'),resolve('drizzle')),manager=new PerformanceStoreManager(join(root,'performance'));
- db.sqlite.exec("INSERT INTO site_settings(id,name) VALUES ('site','Synthetic'),('other','Other')");
+ db.sqlite.exec("INSERT INTO site_settings(id,name,latitude,longitude) VALUES ('site','Synthetic','40.7','-74'),('other','Other','40.7','-74')");
  let monthly=new MonthlyService({database:db,bucket:new LocalBucket(db,join(root,'objects')),performance:manager}),store=manager.site('site');
  const bounds=monthBounds('2024-03','America/New_York');assert.equal((bounds.end-bounds.start)/3600000,743);
  assert.equal((monthBounds('2024-11','America/New_York').end-monthBounds('2024-11','America/New_York').start)/3600000,721);
