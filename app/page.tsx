@@ -1365,6 +1365,7 @@ export default function Home() {
       if (!response.ok)
         throw new Error(data.error || "Unable to save settings");
       setConfigs((current) => ({ ...current, [data.site.id]: data.site }));
+      if (data.site.id === activeSiteId) maintenance.reload();
       setSettingsSiteId(data.site.id);
       setForm(data.site);
       if (creatingSite) {

@@ -12,8 +12,10 @@ export function resolutionLocalTime(timestamp: string, timezone: string): string
   return local + (milliseconds === ".000" ? "" : milliseconds);
 }
 
-export function issueResolutionTime(issueEndDateTime: string, timezone: string): string {
-  return inspectTelemetryTimestamp(issueEndDateTime, timezone).timestamp;
+/** Interpret legacy wall times only in their retained analysis calendar, never today's site calendar. */
+export function issueResolutionTime(issueEndDateTime: string, sourceTimezone: string): string {
+  const explicit = /(?:z|[+-]\d{2}:?\d{2}|\b(?:utc|gmt))\s*$/i.test(issueEndDateTime);
+  return inspectTelemetryTimestamp(issueEndDateTime, explicit ? "UTC" : sourceTimezone).timestamp;
 }
 
 export function resolutionTimeOptions(value: string, timezone: string): { timestamp: string; label: string }[] {

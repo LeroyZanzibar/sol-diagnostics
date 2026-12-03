@@ -9,8 +9,9 @@ export async function reviewContext(siteId:string,runId:string,issueId:string){
  const siteTimezone=readSiteTimezone(getDatabaseBinding(),siteId);
  // Reading a retained decision must not depend on today's location being known.
  // This fallback is the recorded calculation calendar, never a guessed site zone.
- const timezone=siteTimezone.timezone||issue.timezone||p.timeZone||p.methodology?.timezone||p.summary?.timezone||'';
- return {issue,eventKey:issue.eventKey as string,timezone,siteTimezone,payload:p};
+ const issueTimezone=issue.timezone||p.timeZone||p.methodology?.timezone||p.summary?.timezone||'';
+ const timezone=siteTimezone.timezone||issueTimezone;
+ return {issue,eventKey:issue.eventKey as string,timezone,issueTimezone,siteTimezone,payload:p};
 }
 
 type ReviewRecord=IssueReview & {eventKey:string;runId:string};
