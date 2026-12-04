@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026.12.04.1 — pending publication
+
+- Show known loss subtotals in mixed known/unknown summary groups, labeled Partial with the number of unknown-loss findings. Keep all-unknown groups Unknown and preserve explicit known zero values.
+- Use the displayed known subtotal for summary sorting and filtering. Export the same numeric subtotal with separate loss-coverage and unknown-count columns; retain individual unknown losses as Unknown.
+- Presentation only: no detector, expected-production allocation, capacity validation, interval-loss calculation, database, saved-analysis or review changes. No reanalysis or data migration is required.
+
 ## 2026.12.03.1 — published December 3, 2026
 
 Published source `018f641dc0a204ae670a3ea465ab9a85726ecf51` as `v2026.12.03.1`. Exact-head PR run `47206904788`, merged-main run `47208427668`, and tag run `47210127361` passed production build/tests and native AMD64/ARM64 hardened startup, authentication and persistence validation. Tag CI ran 1,259 tests: 1,258 passed, zero failed/cancelled, one browser-only test skipped; the qualified local Chromium suite passed all 1,259. Anonymous downloads of both released architecture images passed; independent registry bytes/source/version labels verified index `sha256:921846281d9f08e64fb0cdd78265c4d59a39c7e0cac5f2bcf98d1754751c3d5f`. All 461 source-archive files match the tagged source and both public release assets were anonymously downloaded and byte-verified. Existing baseline typecheck/lint limitations below remain disclosed. This documentation does not move the tag or replace images; installed-app deployment is a separate backed-up operation.
