@@ -56,6 +56,21 @@ function formatKwh(value: number | null) {
   return `${value.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh`;
 }
 
+// Presentation only: retain known child losses without treating unknowns as zero.
+function summarizeLosses(issues: SummaryIssue[]) {
+  const known = issues.filter(issue => !issue.lossUnknown && issue.estimatedLossKwh !== null);
+  const unknownLossCount = new Set(issues.filter(issue => issue.lossUnknown || issue.estimatedLossKwh === null).map(issue => issue.id)).size;
+  return {
+    estimatedLossKwh: known.length ? known.reduce((sum, issue) => sum + issue.estimatedLossKwh!, 0) : issues.length ? null : 0,
+    unknownLossCount,
+  };
+}
+function lossCoverage(loss: ReturnType<typeof summarizeLosses>) {
+  return loss.estimatedLossKwh === null ? "Unknown" : loss.unknownLossCount ? "Partial" : "Complete";
+}
+function unknownLossLabel(count: number) {
+  return `${count} ${count === 1 ? "finding" : "findings"} with unknown loss`;
+}
 
 export default function IssueSummaries({
   issues,
@@ -96,10 +111,7 @@ export default function IssueSummaries({
         equipmentExternalId: group.issues[0].equipmentExternalId,
         category: group.issues[0].category,
         severity: group.issues[0].severity,
-        estimatedLossKwh: group.issues.some(issue => issue.estimatedLossKwh === null) ? null : group.issues.reduce(
-          (sum, issue) => sum + (issue.estimatedLossKwh ?? 0),
-          0,
-        ),
+        ...summarizeLosses(group.issues),
       }));
   }, [issues, grouping]);
   const groups = useMemo(() => allGroups.filter((group) => {
@@ -125,6 +137,7 @@ export default function IssueSummaries({
       : String(values[0]).localeCompare(String(values[1]));
     return sort.direction === "asc" ? comparison : -comparison;
   }), [allGroups, filters, sort]);
+  const totalLoss = useMemo(() => summarizeLosses(groups.flatMap(group => group.issues)), [groups]);
   const hasFilters = Object.values(filters).some(Boolean);
   function toggleSort(key: SortKey) {
     setSort((current) => current.key === key
@@ -149,6 +162,7 @@ export default function IssueSummaries({
       "Issue count",
       "Estimated loss (kWh)",
       "Shared issue", "Portion", "Original start", "Original end", "Source issue ID", "Suspected cause", "Cause evidence", "Affected inverters",
+      "Loss coverage", "Unknown-loss findings",
     ]];
     const outlineRows: XLSX.RowInfo[] = [{}];
 
@@ -166,6 +180,8 @@ export default function IssueSummaries({
         "",
         group.issues.length,
         group.estimatedLossKwh ?? "Unknown",
+        "", "", "", "", "", "", "", "",
+        lossCoverage(group), group.unknownLossCount,
       ]);
       outlineRows.push({ level: 0 });
 
@@ -184,10 +200,12 @@ export default function IssueSummaries({
             formatDateTime(issue.endDateTime, issue.displayTimezone || issue.timezone),
             issue.durationMinutes,
             "",
-            issue.estimatedLossKwh ?? "Unknown",
+            issue.lossUnknown ? "Unknown" : issue.estimatedLossKwh ?? "Unknown",
             issue.summaryIssueNumber || issue.id,
             `${issue.portion} of ${issue.portionCount}`,
             formatDateTime(issue.originalStart, issue.displayTimezone || issue.timezone), formatDateTime(issue.originalEnd, issue.displayTimezone || issue.timezone), issue.id, issue.suspectedCause || "", issue.causeExplanation || "", (issue.affectedEquipment || []).map(item => item.name).join(", "),
+            issue.lossUnknown || issue.estimatedLossKwh === null ? "Unknown" : "Complete",
+            issue.lossUnknown || issue.estimatedLossKwh === null ? 1 : 0,
           ]);
           outlineRows.push({ level: 1 });
         });
@@ -201,7 +219,8 @@ export default function IssueSummaries({
       { wch: 22 }, { wch: 18 }, { wch: 13 }, { wch: 22 },
     ];
     worksheet["!cols"]!.push({ wch: 16 }, { wch: 12 }, { wch: 24 }, { wch: 24 }, { wch: 50 }, { wch: 18 }, { wch: 70 }, { wch: 60 });
-    worksheet["!autofilter"] = { ref: `A1:T${rows.length}` };
+    worksheet["!cols"]!.push({ wch: 16 }, { wch: 22 });
+    worksheet["!autofilter"] = { ref: `A1:V${rows.length}` };
 
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Summaries");
@@ -255,15 +274,14 @@ export default function IssueSummaries({
         <strong>{groups.length.toLocaleString()}</strong> of {allGroups.length.toLocaleString()} summarized issue groups
         <span>{new Set(groups.flatMap(group => group.issues.map(issue => issue.id))).size} unique issues</span>
         <span>
-          {formatKwh(
-            groups.reduce((sum, group) => sum + group.issues.reduce((subtotal, issue) => subtotal + (issue.estimatedLossKwh ?? 0), 0), 0),
-          )}{" "}
+          {formatKwh(totalLoss.estimatedLossKwh)}{" "}
           total estimated loss
+          {totalLoss.unknownLossCount > 0 && ` — ${totalLoss.estimatedLossKwh === null ? "unquantified" : "partial"}; ${unknownLossLabel(totalLoss.unknownLossCount)}`}
         </span></>}
       </div>
       <p className="summary-help">Dates use the site’s local time. Linked badges identify portions of one continuous issue; select a badge to highlight its visible portions.</p>
       {selectedIssue && <button className="secondary-btn" onClick={() => setSelectedIssue(null)}>Clear related-issue highlight</button>}
-      {groups.some(group => group.estimatedLossKwh === null) && <p role="status">Unknown losses are excluded from quantified totals. A group containing unknown losses is marked Unknown; its known child losses remain visible.</p>}
+      {totalLoss.unknownLossCount > 0 && <p role="status">Partial subtotals include known losses only. Unknown losses are excluded, not treated as zero. Groups with no quantified losses remain Unknown.</p>}
       <section className="panel summary-panel">
         {groups.length ? (
           <div className="table-wrap summary-scroll" role="region" aria-label="Issue summaries, scroll horizontally for more columns" tabIndex={0}>
@@ -307,7 +325,10 @@ export default function IssueSummaries({
                             <i /> {group.severity}
                           </span>
                           <span>{group.issues.length}</span>
-                          <strong>{formatKwh(group.estimatedLossKwh)}</strong>
+                          <span>
+                            <strong>{formatKwh(group.estimatedLossKwh)}{lossCoverage(group) === "Partial" && " — Partial"}</strong>
+                            {group.unknownLossCount > 0 && <small>{unknownLossLabel(group.unknownLossCount)}</small>}
+                          </span>
                         </summary>
                         <div className="summary-children">
                           <table>
@@ -347,7 +368,7 @@ export default function IssueSummaries({
                                     <td>{issue.suspectedCause ? <details className="cause-evidence"><summary>{issue.suspectedCause}</summary><small>{issue.causeExplanation}</small></details> : ""}</td>
                                     <td>{formatDateTime(issue.startDateTime, issue.displayTimezone || issue.timezone)}</td>
                                     <td>{formatDateTime(issue.endDateTime, issue.displayTimezone || issue.timezone)}</td>
-                                    <td>{formatKwh(issue.estimatedLossKwh)}</td>
+                                    <td>{formatKwh(issue.lossUnknown ? null : issue.estimatedLossKwh)}</td>
                                   </tr>
                                 ))}
                             </tbody>
