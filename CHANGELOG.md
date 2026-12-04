@@ -1,6 +1,8 @@
 # Changelog
 
-## 2026.12.04.1 — pending publication
+## 2026.12.04.1 — published December 4, 2026
+
+Published source `c298ac59521c70d06bbebe4bcc84f46bb253961b` as `v2026.12.04.1`. Exact-head PR run `47380808124`, merged-main run `47383467840`, and tag run `47384878929` passed production build/tests and native AMD64/ARM64 hardened persistence validation. Tag publication and full anonymous architecture downloads passed; independent registry readback verified source/version labels and index `sha256:88e8a0b7be9c3975f471e856d80bb6ff4016f76ea3ee509ba22aa4aac2cd1d4b`. All 462 source-archive files match the tagged source, and both public release assets were anonymously downloaded and byte-verified. This documentation does not move the tag or replace images; installed-app deployment is a separate backed-up operation.
 
 - Show known loss subtotals in mixed known/unknown summary groups, labeled Partial with the number of unknown-loss findings. Keep all-unknown groups Unknown and preserve explicit known zero values.
 - Use the displayed known subtotal for summary sorting and filtering. Export the same numeric subtotal with separate loss-coverage and unknown-count columns; retain individual unknown losses as Unknown.
